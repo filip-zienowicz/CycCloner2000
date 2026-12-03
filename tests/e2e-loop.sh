@@ -16,7 +16,7 @@ partprobe $SRC; udevadm settle; sleep 1
 mkfs.vfat -F32 ${SRC}p1 >/dev/null; mkfs.ext4 -qF ${SRC}p2; mkfs.ext4 -qF ${SRC}p4
 for p in 1 2 4; do mkdir -p $W/mnt/s$p; mount ${SRC}p$p $W/mnt/s$p; head -c 20M /dev/urandom > $W/mnt/s$p/data.bin; echo "part$p" > $W/mnt/s$p/marker.txt; done
 mkdir -p $W/mnt/s1/EFI/BOOT; echo x > $W/mnt/s1/EFI/BOOT/BOOTX64.EFI
-(cd $W/mnt; for p in 1 2 4; do sha256sum s$p/data.bin s$p/marker.txt | sed "s#s$p/#P$p/#"; done) > $W/src.sum
+(cd "$W/mnt" || exit 1; for p in 1 2 4; do sha256sum s$p/data.bin s$p/marker.txt | sed "s#s$p/#P$p/#"; done) > $W/src.sum
 umount $W/mnt/s1 $W/mnt/s2 $W/mnt/s4
 echo "== clone"; $S clone $SRC e2e_gpt > $W/clone.out 2>&1 || { tail -40 $W/clone.out; fail clone; }
 ls -la /images/e2e_gpt
@@ -24,7 +24,7 @@ echo "== restore-many t1 t2 (Linux bez /boot => bootloader moze zglosic blad; li
 $S restore-many e2e_gpt $T1 $T2 > $W/restore.out 2>&1; RC=$?; echo "restore-many rc=$RC"; grep -E '\[ERROR\]' $W/restore.out | head -20
 for T in $T1 $T2; do
   partprobe $T; udevadm settle
-  (cd $W/mnt; for p in 1 2 4; do mkdir -p t$p; mount -o ro ${T}p$p t$p || fail "mount ${T}p$p"; sha256sum t$p/data.bin t$p/marker.txt | sed "s#t$p/#P$p/#"; umount t$p; done) > $W/t.sum
+  (cd "$W/mnt" || exit 1; for p in 1 2 4; do mkdir -p t$p; mount -o ro ${T}p$p t$p || fail "mount ${T}p$p"; sha256sum t$p/data.bin t$p/marker.txt | sed "s#t$p/#P$p/#"; umount t$p; done) > $W/t.sum
   diff $W/src.sum $W/t.sum && echo "DANE OK na $T" || fail "dane rozne na $T"
   sgdisk -p $T | grep -E '^ +[0-9]' 
 done

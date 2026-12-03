@@ -328,7 +328,7 @@ is_disk_mounted() {
     # An assembled RAID/LVM/crypt child is in use even without a mount.
     local allowed='(disk|part)'
     [ "${CYC_ALLOW_LOOP:-false}" = true ] && allowed='(disk|part|loop)'
-    if printf '%s\n' "$types" | grep -qvxE "$allowed"; then
+    if grep -qvxE "$allowed" <<< "$types"; then
         return 0
     fi
     swaps=$(swapon --show=NAME --noheadings --raw) || return 0
@@ -909,7 +909,7 @@ validate_backup() {
         number=$(backup_partition_number "$backup_path" "$i") || return 1
         if ! [[ "$number" =~ ^[1-9][0-9]*$ ]] ||
            [[ "$seen" == *" $number "* ]] ||
-           ! printf '%s\n' "$numbers" | grep -qx "$number"; then
+           ! grep -qx "$number" <<< "$numbers"; then
             log_error "Invalid/duplicate partition mapping for image $i: $number"
             return 1
         fi
@@ -1121,7 +1121,7 @@ install_windows_bootloader_uefi() (
         job_mount "$win_mount" -t ntfs-3g -o ro "$win_part" >> "$LOG_FILE" 2>&1 || return 1
         mkdir -p "$efi_mount/EFI/Microsoft/Boot" || return 1
         [ -d "$win_mount/Windows/Boot/EFI" ] || return 1
-        cp -r "$win_mount/Windows/Boot/EFI/." "$efi_mount/EFI/Microsoft/Boot/" || return 1
+        cp -R "$win_mount/Windows/Boot/EFI/." "$efi_mount/EFI/Microsoft/Boot/" || return 1
         if [ ! -f "$efi_mount/EFI/Microsoft/Boot/BCD" ] && [ -f "$win_mount/Boot/BCD" ]; then
             cp "$win_mount/Boot/BCD" "$efi_mount/EFI/Microsoft/Boot/BCD" || return 1
         fi
