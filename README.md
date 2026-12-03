@@ -14,14 +14,6 @@ Obslugiwane uklady:
 - `install.sh` - instalacja zaleznosci i tuning hosta klonujacego.
 - `cyccloner.conf` - lokalna konfiguracja sciezek i zachowania skryptu.
 
-## Bootstrap SSH (nowa kopiarka)
-
-Na swiezym Debianie/Ubuntu, jako root - konto `fzienowicz`, tylko klucz, port 6969:
-
-```bash
-curl -fsSL https://url.cycr.us/cc-ssh | sudo bash
-```
-
 ## Instalacja hosta klonujacego
 
 ```bash
