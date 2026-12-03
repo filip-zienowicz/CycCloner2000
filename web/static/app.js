@@ -271,6 +271,10 @@ $('restore-form').onsubmit = event => {event.preventDefault(); handle(async () =
 });};
 $('select-free').onclick = () => {const image = state.images.find(i => i.name === $('image').value); selected = new Set(state.disks.filter(d => d.selectable && (!image || d.size >= image.required_bytes)).map(d => d.identity)); renderDisks(); updateSelection();};
 $('deselect').onclick = () => {selected.clear(); renderDisks(); updateSelection();};
+$('rescan').onclick = () => handle(async () => {
+  const button = $('rescan'); button.disabled = true; button.textContent = 'Odświeżanie…';
+  try {await api('/api/disks/rescan', 'POST', {});} finally {button.disabled = false; button.textContent = '⟳ Odśwież listę dysków';}
+});
 $('image').onchange = imageDetails;
 $('clear-jobs').onclick = () => handle(async () => {if (await confirmAction('Wyczyścić zakończone zadania?', 'Historia i logi zakończonych zadań zostaną usunięte.')) await api('/api/jobs/clear', 'POST', {});});
 async function poll() {

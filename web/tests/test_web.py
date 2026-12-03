@@ -397,3 +397,13 @@ def test_queued_disk_disappears_without_waiting_for_a_slot(cfg, inv, logged):
     queued = next(j for j in result["jobs"] if j["identity"] == "serial:USB-002")
     assert queued["started"] is None and "dysk zniknął" in queued["error"]
     assert any(j["status"] == "running" for j in result["jobs"])
+
+
+def test_manual_disk_rescan(logged, inv):
+    before = inv.last_refresh
+    assert logged.post("/api/disks/rescan", json={}).status_code == 200
+    assert inv.rescans == 1 and inv.last_refresh > before
+
+
+def test_manual_disk_rescan_requires_session_and_csrf(client):
+    assert client.post("/api/disks/rescan", json={}).status_code == 401

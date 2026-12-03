@@ -163,6 +163,7 @@ test('logowanie, kopia, anulowanie, usuwanie i czyszczenie historii zachowują A
   await page.locator('[data-disk="sdb"] button.danger').click(); await confirm(page);
   await page.locator('#images tr').first().getByRole('button').click(); await confirm(page);
   await page.locator('#clear-jobs').click(); await confirm(page);
+  await page.locator('.clone-panel summary').click();
   await page.locator('#source').selectOption('serial:SER-sdd');
   await page.locator('#image-name').fill('nowy_obraz'); await page.locator('#clone-form button').click();
   await page.waitForFunction(() => document.querySelector('#image-name').value === '');

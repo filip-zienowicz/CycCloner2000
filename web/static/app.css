@@ -28,7 +28,7 @@ p { line-height: 1.5; }
 #connection { color: var(--muted); font-size: .85rem; }
 .panel { background: #fff; border: 1px solid var(--separator); border-radius: 12px; box-shadow: 0 2px 10px #1d1d1f06; padding: 24px; min-width: 0; }
 section { margin-bottom: 24px; }
-.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.controls { display: grid; grid-template-columns: 1fr; gap: 24px; }
 .controls .panel { display: flex; flex-direction: column; align-items: flex-start; }
 .controls label { width: 100%; }
 .controls button[type="submit"] { margin-top: auto; }
@@ -138,3 +138,9 @@ dialog .toolbar { justify-content: flex-end; }
   #selected-count { width: 100%; }
   .login { padding: 24px; }
 }
+.clone-panel summary { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; cursor: pointer; list-style: none; }
+.clone-panel summary::-webkit-details-marker { display: none; }
+.clone-panel summary h2 { margin: 0; }
+.clone-panel summary h2::before { content: "▸ "; color: #86868b; }
+.clone-panel[open] summary h2::before { content: "▾ "; }
+.clone-panel .clone-form { display: flex; flex-direction: column; align-items: flex-start; margin-top: 16px; max-width: 520px; }

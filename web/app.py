@@ -838,6 +838,14 @@ def create_app(cfg=None, inventory=None, reporter=None):
         job = get_job(job_id)
         return FileResponse(manager.log_path(job), media_type="text/plain; charset=utf-8", filename=job_id + ".log")
 
+    @app.post("/api/disks/rescan")
+    async def rescan_disks():
+        # Ręczne odświeżenie: skan magistral SCSI/SATA + udev, potem świeży odczyt lsblk.
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            await asyncio.to_thread(inv.rescan)
+        await inv.refresh()
+        return {"ok": True, "disks": len(inv.disks)}
+
     @app.post("/api/jobs/clear")
     async def clear():
         async with manager.lock:

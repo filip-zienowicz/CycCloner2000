@@ -31,6 +31,10 @@ class FakeInventory(Inventory):
     async def rescan_loop(self):
         await asyncio.Event().wait()
 
+    def rescan(self):
+        # Never touch /sys of the test machine.
+        self.rescans = getattr(self, "rescans", 0) + 1
+
 
 def make_image(cfg, name="good", required=1000):
     path = cfg.images / name

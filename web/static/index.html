@@ -21,12 +21,7 @@
     <header class="app-header"><div class="brand"><img class="brand-logo" src="/static/img/logo.png" alt="Cycrus Dynamics"><div><p class="eyebrow">STACJA KLONUJĄCA</p><h1>CycCloner2000</h1><p id="station" class="muted" hidden></p></div></div><div class="toolbar"><span id="connection" role="status">Łączenie…</span><button id="logout" class="secondary">Wyloguj</button></div></header>
     <p id="notice" class="notice" role="alert" hidden></p>
     <section class="controls">
-      <form id="clone-form" class="panel"><h2>1. Kopia dysku wzorcowego</h2>
-        <label>Dysk źródłowy<select id="source" required><option value="">Wybierz dysk</option></select></label>
-        <label>Nazwa obrazu<input id="image-name" maxlength="96" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" placeholder="np. windows_pracownia_01" required></label>
-        <button type="submit">Utwórz kopię</button>
-      </form>
-      <form id="restore-form" class="panel"><h2>2. Wgranie obrazu na dyski</h2>
+      <form id="restore-form" class="panel"><h2>Wgranie obrazu na dyski</h2>
         <label>Obraz<select id="image" required><option value="">Wybierz obraz</option></select></label>
         <p id="image-details" class="muted">Zaznacz dyski docelowe na liście poniżej.</p>
         <button id="restore-button" type="submit">Wgraj na wybrane (0)</button>
@@ -35,11 +30,19 @@
     <section class="panel list-panel" aria-labelledby="disks-title">
       <div class="section-title"><h2 id="disks-title">Dyski</h2><span id="disk-count" class="muted"></span></div>
       <p class="muted">Odświeżanie co 2 s · kolejność według nazwy dysku. Dyski systemowe, zamontowane i zajęte są zablokowane. Wybór wymaga jednoznacznego SERIAL/WWN.</p>
-      <div class="toolbar selection-toolbar"><button id="select-free" type="button" class="secondary">Zaznacz wszystkie wolne</button><button id="deselect" type="button" class="secondary">Odznacz</button><span id="selected-count" role="status">Zaznaczono: 0</span></div>
+      <div class="toolbar selection-toolbar"><button id="select-free" type="button" class="secondary">Zaznacz wszystkie wolne</button><button id="deselect" type="button" class="secondary">Odznacz</button><button id="rescan" type="button" class="secondary">⟳ Odśwież listę dysków</button><span id="selected-count" role="status">Zaznaczono: 0</span></div>
       <div class="table-scroll" tabindex="0" role="region" aria-label="Lista dysków — przewiń poziomo, aby zobaczyć wszystkie kolumny"><table class="disk-table"><thead><tr><th scope="col"><span class="sr-only">Wybór</span></th><th scope="col" aria-sort="ascending">Dysk ↑</th><th scope="col">Numer seryjny</th><th scope="col">Model</th><th scope="col">Rozmiar</th><th scope="col">SMART</th><th scope="col">Stan</th><th scope="col">Postęp</th><th scope="col">Akcje</th></tr></thead><tbody id="disks"></tbody></table></div>
     </section>
     <section class="panel list-panel" aria-labelledby="jobs-title"><div class="section-title"><h2 id="jobs-title">Zadania i historia</h2><button id="clear-jobs" class="secondary">Wyczyść zakończone</button></div><p id="queue-info" class="muted"></p><div class="table-scroll" tabindex="0" role="region" aria-label="Zadania i historia"><table class="job-table"><thead><tr><th scope="col">Czas</th><th scope="col">Rodzaj</th><th scope="col">Obraz</th><th scope="col">Dysk / SERIAL</th><th scope="col">Wynik</th><th scope="col">Czas trwania</th><th scope="col">Postęp</th><th scope="col">Log / akcje</th></tr></thead><tbody id="jobs"></tbody></table></div></section>
     <section class="panel list-panel" aria-labelledby="images-title"><h2 id="images-title">Obrazy</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Lista obrazów"><table class="image-table"><thead><tr><th scope="col">Nazwa</th><th scope="col">Data</th><th scope="col">OS</th><th scope="col">Boot</th><th scope="col">Rozmiar</th><th scope="col">Wymagana pojemność</th><th scope="col">Kompletność</th><th scope="col">Akcje</th></tr></thead><tbody id="images"></tbody></table></div></section>
+    <details class="panel clone-panel">
+      <summary><h2>Kopia dysku wzorcowego</h2><span class="muted">tworzenie nowego obrazu z dysku — używane rzadko</span></summary>
+      <form id="clone-form" class="clone-form">
+        <label>Dysk źródłowy<select id="source" required><option value="">Wybierz dysk</option></select></label>
+        <label>Nazwa obrazu<input id="image-name" maxlength="96" pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" placeholder="np. windows_pracownia_01" required></label>
+        <button type="submit">Utwórz kopię</button>
+      </form>
+    </details>
   </main>
   <dialog id="confirm-dialog"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-description"></p><pre id="confirm-list"></pre><label>Wpisz TAK, aby potwierdzić<input id="confirm-word" autocomplete="off" required pattern="TAK"></label><div class="toolbar"><button id="confirm-cancel" type="button" class="secondary">Wróć</button><button id="confirm-submit" type="submit" class="danger">Potwierdź</button></div></form></dialog>
 </body>
