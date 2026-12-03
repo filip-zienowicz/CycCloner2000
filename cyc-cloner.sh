@@ -230,6 +230,13 @@ disk_dev() {
     fi
 }
 
+# Whole disk check. Loop devices are accepted only for automated tests (CYC_ALLOW_LOOP=true).
+is_whole_disk_type() {
+    local type
+    type=$(lsblk -dnro TYPE "$1" 2>/dev/null) || return 1
+    [ "$type" = disk ] || { [ "${CYC_ALLOW_LOOP:-false}" = true ] && [ "$type" = loop ]; }
+}
+
 disk_name() {
     local path
     path=$(readlink -f "$(disk_dev "$1")") || return 1
@@ -319,10 +326,12 @@ is_disk_mounted() {
     local types
     types=$(lsblk -nrpo TYPE "$(disk_dev "$disk")") || return 0
     # An assembled RAID/LVM/crypt child is in use even without a mount.
-    if printf '%s\n' "$types" | grep -qvxE '(disk|part)'; then
+    local allowed='(disk|part)'
+    [ "${CYC_ALLOW_LOOP:-false}" = true ] && allowed='(disk|part|loop)'
+    if printf '%s\n' "$types" | grep -qvxE "$allowed"; then
         return 0
     fi
-    swaps=$(swapon --noheadings --raw --output NAME) || return 0
+    swaps=$(swapon --show=NAME --noheadings --raw) || return 0
     while IFS= read -r device; do
         if findmnt -rn -S "$device" >/dev/null 2>&1; then
             return 0
@@ -727,7 +736,7 @@ clone_disk_to_files() {
     refresh_disk "$source_disk"
 
     # Verify the source is a whole disk, not a partition or an active mapper.
-    if [ ! -b "$source_path" ] || [ "$(lsblk -dnro TYPE "$source_path")" != disk ]; then
+    if [ ! -b "$source_path" ] || ! is_whole_disk_type "$source_path"; then
         log_error "Disk $source_path does not exist"
         return 1
     fi
@@ -1346,7 +1355,7 @@ restore_to_disk() (
     flock -n "$disk_lock" || { log_error "$target_disk is already being restored"; return 1; }
     log_info "=== STARTING DISK RESTORE to $target_disk ==="
     validate_backup "$backup_path" || return 1
-    if [ ! -b "$target_path" ] || [ "$(lsblk -dnro TYPE "$target_path")" != disk ]; then
+    if [ ! -b "$target_path" ] || ! is_whole_disk_type "$target_path"; then
         log_error "Target $target_path is not a whole disk"
         return 1
     fi
