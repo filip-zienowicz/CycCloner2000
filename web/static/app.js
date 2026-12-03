@@ -1,16 +1,18 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const active = job => ['queued', 'running', 'cancelling'].includes(job.status);
-const labels = {queued: 'KOLEJKA', running: 'W TRAKCIE', cancelling: 'ANULOWANIE', success: 'OK', error: 'BŁĄD'};
+const labels = {queued: 'W kolejce', running: 'W trakcie', cancelling: 'Anulowanie', success: 'OK', error: 'BŁĄD'};
 let state = {disks: [], jobs: [], images: []};
-let selected = new Set(), loggedIn = false, polling = false;
+let selected = new Set(), loggedIn = false, polling = false, dataCurrent = true;
 const size = n => !n ? '—' : `${(n / 1e9).toLocaleString('pl-PL', {maximumFractionDigits: 1})} GB`;
 const duration = j => {
-  const seconds = Math.max(0, Math.floor(((j.finished || state.now) - (j.started || j.created))));
+  const seconds = Math.max(0, Math.floor((j.finished || state.now) - (j.started || j.created)));
   return `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 };
 const node = (tag, text, cls) => {const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e;};
-function notice(message) {$('notice').textContent = message; $('notice').hidden = !message;}
+const text = (element, value) => {if (element.textContent !== String(value)) element.textContent = value;};
+const badge = (element, label, tone) => {text(element, label); element.className = `badge ${tone}`;};
+function notice(message) {text($('notice'), message); $('notice').hidden = !message;}
 async function api(url, method = 'GET', body) {
   const response = await fetch(url, {method, credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CYC-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body)});
   let value;
@@ -24,8 +26,8 @@ function showDashboard() {loggedIn = true; $('dashboard').hidden = false; $('log
 function confirmAction(title, description, lines = '') {
   return new Promise(resolve => {
     const dialog = $('confirm-dialog');
-    $('confirm-title').textContent = title; $('confirm-description').textContent = description;
-    $('confirm-list').textContent = lines; $('confirm-list').hidden = !lines; $('confirm-word').value = '';
+    text($('confirm-title'), title); text($('confirm-description'), description);
+    text($('confirm-list'), lines); $('confirm-list').hidden = !lines; $('confirm-word').value = '';
     dialog.returnValue = '';
     $('confirm-cancel').onclick = () => dialog.close();
     const submit = event => {event.preventDefault(); if ($('confirm-word').value === 'TAK') dialog.close('TAK');};
@@ -35,80 +37,215 @@ function confirmAction(title, description, lines = '') {
   });
 }
 function diskText(d) {return `${d.name} | SERIAL: ${d.serial || 'BRAK'} | ${d.model || 'nieznany model'} | ${size(d.size)} | WWN: ${d.wwn || '—'}`;}
-function jobProgress(job, parent) {
-  const label = node('p', `${job.stage} · ${job.partition ? `partycja ${job.partition}/${job.partitions}, ` : ''}${Number(job.percent || 0).toFixed(1)}% · ${duration(job)}${job.bytes_copied ? ` · dd: ${size(job.bytes_copied)}` : ''}`, 'progress-label');
-  parent.append(label);
-  const bar = node('progress'); bar.max = 100; bar.value = job.percent || 0; bar.setAttribute('aria-label', 'Postęp partycji'); parent.append(bar);
+function logLink() {const a = node('a', 'Pełny log'); a.target = '_blank'; a.rel = 'noopener'; return a;}
+function setLog(link, job) {link.href = `/api/jobs/${encodeURIComponent(job.id)}/log`;}
+function jobTone(job) {return active(job) ? 'info' : job.status === 'success' ? 'success' : 'error';}
+function progressView(parent) {
+  const image = node('p', '', 'progress-job'), bar = node('progress');
+  bar.max = 100; bar.setAttribute('aria-label', 'Postęp partycji');
+  const label = node('p', '', 'progress-label'), stage = node('p', '', 'progress-stage');
+  const empty = node('span', '—', 'muted');
+  parent.append(image, bar, label, stage, empty);
+  return {image, bar, label, stage, empty};
 }
-function logLink(job) {const a = node('a', 'Pełny log'); a.href = `/api/jobs/${job.id}/log`; a.target = '_blank'; a.rel = 'noopener'; return a;}
-function errorDetails(job, parent) {
-  if (job.status !== 'error' && !job.error) return;
-  parent.append(node('p', job.error || 'Błąd procesu', 'error-text'));
-  if (job.errors?.length) parent.append(node('pre', job.errors.join('\n'), 'error-text'));
-  const details = node('details'); details.append(node('summary', 'Ostatnie 20 linii')); details.append(node('pre', (job.tail || []).join('\n'))); parent.append(details);
+function updateProgress(view, job) {
+  for (const element of [view.image, view.bar, view.label, view.stage]) element.hidden = !job;
+  view.empty.hidden = Boolean(job);
+  if (!job) return;
+  const percent = job.status === 'success' ? 100 : Math.min(100, Math.max(0, Number(job.percent) || 0));
+  text(view.image, `${job.kind === 'clone' ? 'Kopia' : 'Wgranie'} · ${job.image}`);
+  view.bar.value = percent; view.bar.className = job.status;
+  const partition = job.partition ? `partycja ${job.partition}/${job.partitions || '?'}, ` : '';
+  text(view.label, `${partition}${percent.toFixed(1)}%`);
+  text(view.stage, `${job.stage || labels[job.status]} · ${duration(job)}${job.bytes_copied ? ` · dd: ${size(job.bytes_copied)}` : ''}`);
 }
-function latestJob(d) {return state.jobs.find(j => j.identity === d.identity);}
-function renderDisks() {
-  const container = $('disks'); container.replaceChildren();
-  for (const d of state.disks) {
-    const j = latestJob(d);
-    const card = node('article', undefined, `disk ${j?.status || ''}${selected.has(d.identity) ? ' selected' : ''}`);
-    const top = node('div', undefined, 'disk-top'); top.append(node('h3', d.name), node('span', d.blocked_reason === 'SYSTEMOWY' ? 'SYSTEMOWY' : j ? labels[j.status] : d.selectable ? 'WOLNY' : 'BLOKADA', 'badge')); card.append(top);
-    const dl = node('dl');
-    for (const [label, value] of [['SERIAL', d.serial || 'BRAK'], ['Model', d.model || '—'], ['Rozmiar', size(d.size)], ['WWN', d.wwn || '—'], ['SMART', d.smart], ['Stan', d.blocked_reason || 'Gotowy']]) dl.append(node('dt', label), node('dd', value));
-    card.append(dl);
-    if (j) {card.append(node('p', `${j.kind === 'clone' ? 'KOPIA' : 'WGRANIE'} · ${j.image}`, 'muted')); jobProgress(j, card); errorDetails(j, card); card.append(logLink(j));}
-    const label = node('label', undefined, 'choice'), checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.disabled = !d.selectable; checkbox.checked = selected.has(d.identity);
-    checkbox.onchange = () => {checkbox.checked ? selected.add(d.identity) : selected.delete(d.identity); renderDisks(); updateSelection();};
-    label.append(checkbox, node('span', 'Dysk docelowy')); card.append(label); container.append(card);
+function errorView(columns) {
+  const row = node('tr', undefined, 'error-row'), cell = node('td'); cell.colSpan = columns; row.hidden = true;
+  const panel = node('div', undefined, 'error-panel'), summary = node('div', undefined, 'error-summary');
+  const message = node('p', '', 'error-message'), log = logLink();
+  summary.append(message, log);
+  const details = node('details'), heading = node('summary', 'Ostatnie linie logu i błędy (zwiń / rozwiń)');
+  const errors = node('pre', '', 'error-text'), tail = node('pre');
+  details.append(heading, errors, tail); panel.append(summary, details); cell.append(panel); row.append(cell);
+  return {row, message, log, details, errors, tail, jobId: null};
+}
+function updateError(view, job) {
+  const failed = job && (job.status === 'error' || job.error);
+  view.row.hidden = !failed;
+  if (!failed) {view.jobId = null; return;}
+  if (view.jobId !== job.id) {view.details.open = true; view.jobId = job.id;}
+  text(view.message, job.error || 'Błąd procesu'); setLog(view.log, job);
+  text(view.errors, (job.errors || []).join('\n')); view.errors.hidden = !job.errors?.length;
+  text(view.tail, job.tail?.length ? job.tail.join('\n') : 'Brak ostatnich linii. Otwórz pełny log.');
+}
+function actionView(parent) {
+  const wrap = node('div', undefined, 'actions'), log = logLink(), cancel = node('button', 'Anuluj', 'danger');
+  cancel.type = 'button'; wrap.append(log, cancel); parent.append(wrap);
+  return {wrap, log, cancel, job: null};
+}
+function updateActions(view, job) {
+  view.job = job; view.wrap.hidden = !job;
+  if (!job) return;
+  setLog(view.log, job); view.cancel.hidden = !active(job) || job.status === 'cancelling';
+  view.cancel.onclick = () => handle(async () => {
+    const current = view.job;
+    if (await confirmAction('Anulować zadanie?', 'Zapis może pozostać niekompletny.', diskText(current.disk))) {
+      await api(`/api/jobs/${encodeURIComponent(current.id)}/cancel`, 'POST', {confirmation: 'TAK'});
+    }
+  });
+}
+// Keep rows (including <details>, checkboxes and log scroll positions) across polls.
+const tables = new Map();
+function reconcile(id, items, keyOf, create, update, columns, emptyMessage) {
+  const body = $(id);
+  if (!tables.has(id)) tables.set(id, new Map());
+  const records = tables.get(id), keys = new Set(items.map(keyOf));
+  for (const [key, record] of records) {
+    if (!keys.has(key)) {for (const row of record.rows) row.remove(); records.delete(key);}
   }
-  if (!state.disks.length) container.append(node('p', 'Nie wykryto dysków.', 'muted'));
-  $('disk-count').textContent = `${state.disks.length} dysków · ${state.disks.filter(d => d.selectable).length} dostępnych`;
+  body.querySelector('.empty-row')?.remove();
+  let cursor = body.firstElementChild;
+  for (const item of items) {
+    const key = keyOf(item);
+    if (!records.has(key)) records.set(key, create());
+    const record = records.get(key); update(record, item);
+    for (const row of record.rows) {
+      if (row !== cursor) body.insertBefore(row, cursor);
+      cursor = row.nextElementSibling;
+    }
+  }
+  if (!items.length) {
+    const row = node('tr', undefined, 'empty-row'), cell = node('td', emptyMessage, 'empty');
+    cell.colSpan = columns; row.append(cell); body.append(row);
+  }
 }
-function updateSelection() {$('restore-button').textContent = `Wgraj na wybrane (${selected.size})`; $('restore-button').disabled = !selected.size;}
+function latestJob(d) {
+  return state.jobs.filter(j => d.identity && j.identity === d.identity)
+    .sort((a, b) => Number(active(b)) - Number(active(a)) || b.created - a.created || a.id.localeCompare(b.id))[0];
+}
+async function copySerial(value) {
+  try {await navigator.clipboard.writeText(value);} catch {
+    notice('Kopiowanie jest niedostępne. Zaznacz numer seryjny i skopiuj go skrótem Ctrl+C (⌘C).');
+  }
+}
+function createDisk() {
+  const row = node('tr'), cells = Array.from({length: 9}, () => node('td')); row.append(...cells);
+  const checkbox = node('input', undefined, 'disk-select'); checkbox.type = 'checkbox'; cells[0].append(checkbox);
+  cells[1].className = 'disk-name'; cells[2].className = 'serial-cell';
+  const serial = node('code', '', 'serial'), copy = node('button', 'Kopiuj', 'copy-serial'); copy.type = 'button'; cells[2].append(serial, copy);
+  cells[3].className = 'model-cell'; cells[4].className = 'size-cell';
+  const smart = node('span', '', 'badge'), status = node('span', '', 'badge'); cells[5].append(smart); cells[6].append(status);
+  cells[7].className = 'progress-cell'; const progress = progressView(cells[7]), actions = actionView(cells[8]);
+  const error = errorView(9);
+  const record = {row, cells, checkbox, serial, copy, smart, status, progress, actions, error, rows: [row, error.row], disk: null};
+  checkbox.onchange = () => {
+    const d = record.disk;
+    if (!dataCurrent || !d.selectable) {checkbox.checked = false; return;}
+    checkbox.checked ? selected.add(d.identity) : selected.delete(d.identity);
+    row.classList.toggle('selected', checkbox.checked); updateSelection();
+  };
+  copy.onclick = async () => {await copySerial(record.disk.serial);};
+  return record;
+}
+function updateDisk(view, d) {
+  view.disk = d;
+  const job = latestJob(d), failed = job?.status === 'error';
+  view.row.className = `disk-row${failed ? ' error' : ''}${selected.has(d.identity) ? ' selected' : ''}`;
+  view.row.dataset.disk = d.name;
+  view.checkbox.disabled = !d.selectable || !dataCurrent; view.checkbox.checked = selected.has(d.identity);
+  view.checkbox.setAttribute('aria-label', `Wybierz ${d.name}, SERIAL: ${d.serial || 'BRAK'}`);
+  text(view.cells[1], d.name); text(view.serial, d.serial || 'BRAK'); view.copy.hidden = !d.serial;
+  view.copy.setAttribute('aria-label', `Kopiuj numer seryjny ${d.name}`);
+  text(view.cells[3], d.model || '—'); text(view.cells[4], size(d.size));
+  view.cells[1].title = `WWN: ${d.wwn || '—'}`;
+  const smart = String(d.smart || 'Nieznany');
+  badge(view.smart, smart, /^(passed|ok)$/i.test(smart) ? 'success' : /fail|bad|błąd/i.test(smart) ? 'error' : 'neutral');
+  if (d.blocked_reason && (d.blocked_reason !== 'ZAJĘTY' || !job || !active(job))) {
+    badge(view.status, `Zablokowany: ${d.blocked_reason}`, d.blocked_reason === 'SYSTEMOWY' ? 'neutral' : 'warning');
+  } else if (job) {
+    badge(view.status, active(job) ? 'W trakcie' : labels[job.status], jobTone(job));
+  } else {badge(view.status, d.selectable ? 'Wolny' : 'Zablokowany', 'neutral');}
+  updateProgress(view.progress, job); updateActions(view.actions, job); updateError(view.error, job);
+}
+function sortedDisks() {
+  return [...state.disks].sort((a, b) => a.name.localeCompare(b.name, 'en', {numeric: true}) || a.identity.localeCompare(b.identity));
+}
+function renderDisks() {
+  reconcile('disks', sortedDisks(), d => `${d.identity}\0${d.path || d.name}`, createDisk, updateDisk, 9, 'Nie wykryto dysków.');
+  text($('disk-count'), `${state.disks.length} dysków · ${state.disks.filter(d => d.selectable).length} dostępnych`);
+}
+function updateSelection() {
+  text($('restore-button'), `Wgraj na wybrane (${selected.size})`);
+  text($('selected-count'), `Zaznaczono: ${selected.size}`);
+  $('restore-button').disabled = !selected.size || !dataCurrent;
+  $('select-free').disabled = !dataCurrent;
+}
 function setOptions(select, options, placeholder) {
   const old = select.value;
-  const focus = document.activeElement === select;
   // Avoid replacing an open select every two seconds.
   const key = JSON.stringify(options);
-  if (select.dataset.options === key || focus) return;
+  if (select.dataset.options === key || document.activeElement === select) return;
   select.dataset.options = key; select.replaceChildren(new Option(placeholder, ''));
-  for (const [value, text] of options) select.add(new Option(text, value));
+  for (const [value, label] of options) select.add(new Option(label, value));
   if (options.some(([value]) => value === old)) select.value = old;
 }
 function imageDetails() {
   const image = state.images.find(i => i.name === $('image').value);
-  $('image-details').textContent = image ? `${image.os} / ${image.boot} · wymagany dysk ≥ ${size(image.required_bytes)}. Zaznacz cele poniżej.` : 'Zaznacz dyski docelowe na kafelkach poniżej.';
+  text($('image-details'), image ? `${image.os} / ${image.boot} · wymagany dysk ≥ ${size(image.required_bytes)}. Zaznacz cele poniżej.` : 'Zaznacz dyski docelowe na liście poniżej.');
+}
+function createJob() {
+  const row = node('tr'), cells = Array.from({length: 8}, () => node('td')); row.append(...cells);
+  cells[0].className = 'time-cell'; cells[2].className = 'image-name'; cells[3].className = 'job-disk'; cells[5].className = 'duration-cell'; cells[6].className = 'progress-cell';
+  const name = node('strong'), serial = node('small', '', 'serial'); cells[3].append(name, serial);
+  const status = node('span', '', 'badge'), exit = node('small', '', 'muted'); cells[4].append(status, exit);
+  const progress = progressView(cells[6]), actions = actionView(cells[7]), error = errorView(8);
+  return {row, cells, name, serial, status, exit, progress, actions, error, rows: [row, error.row]};
+}
+function updateJob(view, job) {
+  view.row.className = `job-row ${job.status}`;
+  text(view.cells[0], new Date(job.created * 1000).toLocaleString('pl-PL'));
+  text(view.cells[1], job.kind === 'clone' ? 'Kopia' : 'Wgranie'); text(view.cells[2], job.image);
+  text(view.name, job.disk.name); text(view.serial, job.disk.serial || 'BRAK SERIAL'); view.cells[3].title = diskText(job.disk);
+  badge(view.status, labels[job.status] || job.status, jobTone(job));
+  text(view.exit, `Kod: ${job.exit_code ?? '—'}`); text(view.cells[5], duration(job));
+  updateProgress(view.progress, job); updateActions(view.actions, job); updateError(view.error, job);
+}
+function createImage() {
+  const row = node('tr'), cells = Array.from({length: 8}, () => node('td')); row.append(...cells);
+  cells[0].className = 'image-name'; cells[4].className = 'size-cell'; cells[5].className = 'size-cell';
+  const status = node('span', '', 'badge'), remove = node('button', 'Usuń', 'danger'); remove.type = 'button'; cells[6].append(status); cells[7].append(remove);
+  return {cells, status, remove, rows: [row]};
+}
+function updateImage(view, image) {
+  [image.name, image.date || '—', image.os || '—', image.boot || '—', size(image.disk_bytes), size(image.required_bytes)].forEach((value, i) => text(view.cells[i], value));
+  badge(view.status, image.restorable ? 'Kompletny' : 'Niekompletny', image.restorable ? 'success' : 'warning');
+  view.remove.disabled = state.jobs.some(j => j.image === image.name && active(j));
+  view.remove.setAttribute('aria-label', `Usuń obraz ${image.name}`);
+  view.remove.onclick = () => handle(async () => {
+    if (await confirmAction('Usunąć obraz?', 'Cała kopia zostanie trwale usunięta.', image.name)) {
+      await api(`/api/images/${encodeURIComponent(image.name)}`, 'DELETE', {confirmation: 'TAK'});
+    }
+  });
 }
 function render() {
+  // Updating text or inserting a disk must not move the operator's viewport.
+  const position = {x: window.scrollX, y: window.scrollY};
+  const scrolls = [...document.querySelectorAll('.table-scroll, .error-panel pre')].map(element => [element, element.scrollLeft, element.scrollTop]);
   const available = new Set(state.disks.filter(d => d.selectable).map(d => d.identity));
   selected = new Set([...selected].filter(id => available.has(id)));
   renderDisks(); updateSelection();
-  setOptions($('source'), state.disks.filter(d => d.selectable).map(d => [d.identity, diskText(d)]), 'Wybierz dysk źródłowy');
+  setOptions($('source'), sortedDisks().filter(d => d.selectable).map(d => [d.identity, diskText(d)]), 'Wybierz dysk źródłowy');
   setOptions($('image'), state.images.filter(i => i.restorable && !state.jobs.some(j => active(j) && j.kind === 'clone' && j.image === i.name)).map(i => [i.name, `${i.name} (${i.os}, ${size(i.required_bytes)})`]), 'Wybierz obraz');
   imageDetails();
-  const jobs = $('jobs'); jobs.replaceChildren();
-  for (const j of state.jobs) {
-    const row = node('article', undefined, `job ${j.status}`);
-    row.append(node('p', `${labels[j.status]} · ${j.kind === 'clone' ? 'KOPIA' : 'WGRANIE'} · ${j.image}`, 'job-title'), node('p', diskText(j.disk), 'muted'));
-    row.append(node('p', `${new Date(j.created * 1000).toLocaleString('pl-PL')} · kod wyjścia: ${j.exit_code ?? '—'}`, 'muted'));
-    jobProgress(j, row); errorDetails(j, row);
-    const actions = node('div', undefined, 'toolbar'); actions.append(logLink(j));
-    if (active(j) && j.status !== 'cancelling') {const cancel = node('button', 'Anuluj', 'danger'); cancel.onclick = () => handle(async () => {if (await confirmAction('Anulować zadanie?', 'Zapis może pozostać niekompletny.', diskText(j.disk))) await api(`/api/jobs/${j.id}/cancel`, 'POST', {confirmation: 'TAK'});}); actions.append(cancel);}
-    row.append(actions); jobs.append(row);
-  }
-  if (!state.jobs.length) jobs.append(node('p', 'Brak zadań.', 'muted'));
-  $('queue-info').textContent = `${state.jobs.filter(j => j.status === 'running').length} w trakcie · ${state.jobs.filter(j => j.status === 'queued').length} w kolejce · limit równoległych: ${state.max_parallel}`;
-  const images = $('images'); images.replaceChildren();
-  for (const image of state.images) {
-    const row = node('tr'), title = node('td', image.name); title.append(node('small', image.date || 'Niekompletny obraz'));
-    row.append(title, node('td', `${image.os} / ${image.boot}${image.restorable ? '' : ' · NIEKOMPLETNY'}`), node('td', size(image.disk_bytes)), node('td', size(image.required_bytes)));
-    const actions = node('td'), remove = node('button', 'Usuń', 'danger'); remove.disabled = state.jobs.some(j => j.image === image.name && active(j));
-    remove.onclick = () => handle(async () => {if (await confirmAction('Usunąć obraz?', 'Cała kopia zostanie trwale usunięta.', image.name)) await api(`/api/images/${encodeURIComponent(image.name)}`, 'DELETE', {confirmation: 'TAK'});}); actions.append(remove); row.append(actions); images.append(row);
-  }
+  reconcile('jobs', state.jobs, j => j.id, createJob, updateJob, 8, 'Brak zadań.');
+  text($('queue-info'), `${state.jobs.filter(j => j.status === 'running').length} w trakcie · ${state.jobs.filter(j => j.status === 'queued').length} w kolejce · limit równoległych: ${state.max_parallel}`);
+  reconcile('images', state.images, i => i.name, createImage, updateImage, 8, 'Brak obrazów. Utwórz kopię dysku wzorcowego.');
+  text($('station'), state.hostname ? `Stacja: ${state.hostname}` : ''); $('station').hidden = !state.hostname;
+  for (const [element, left, top] of scrolls) {element.scrollLeft = left; element.scrollTop = top;}
+  if (window.scrollX !== position.x || window.scrollY !== position.y) window.scrollTo(position.x, position.y);
 }
 async function refresh() {
-  state = await api('/api/state'); showDashboard(); render();
+  state = await api('/api/state'); dataCurrent = true; showDashboard(); render();
   $('connection').textContent = `Połączono · ${new Date().toLocaleTimeString('pl-PL')}`;
   notice([state.inventory_error, state.images_error].filter(Boolean).join('\n'));
 }
@@ -139,7 +276,7 @@ $('clear-jobs').onclick = () => handle(async () => {if (await confirmAction('Wyc
 async function poll() {
   if (polling) return;
   polling = true;
-  try {if (loggedIn) await refresh();} catch (error) {$('connection').textContent = 'BRAK POŁĄCZENIA'; notice(`Nie można odświeżyć stanu: ${error.message}. Dane na ekranie mogą być nieaktualne.`); for (const button of [$('restore-button'), $('select-free')]) button.disabled = true;} finally {polling = false;}
+  try {if (loggedIn) await refresh();} catch (error) {dataCurrent = false; renderDisks(); updateSelection(); $('connection').textContent = 'BRAK POŁĄCZENIA'; notice(`Nie można odświeżyć stanu: ${error.message}. Dane na ekranie mogą być nieaktualne.`); for (const button of [$('restore-button'), $('select-free')]) button.disabled = true;} finally {polling = false;}
 }
 // Check existing cookie once; later poll only while logged in.
 refresh().catch(() => showLogin());

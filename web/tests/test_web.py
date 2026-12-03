@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -346,10 +347,45 @@ def test_history_survives_application_restart(cfg, inv):
 def test_static_ui_and_logout(logged):
     html = logged.get("/")
     assert 'lang="pl"' in html.text
+    assert '<title>CycCloner2000 — Cycrus</title>' in html.text
     assert logged.get("/static/app.js").status_code == 200
     assert logged.get("/static/app.css").status_code == 200
     assert logged.post("/api/logout", json={}).status_code == 200
     assert logged.get("/api/state").status_code == 401
+
+
+def test_frontend_tables_branding_and_csp(client):
+    class Markup(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.elements = []
+
+        def handle_starttag(self, tag, attrs):
+            self.elements.append((tag, dict(attrs)))
+
+    response = client.get("/")
+    markup = Markup()
+    markup.feed(response.text)
+    assert {attrs["id"] for tag, attrs in markup.elements if tag == "tbody"} == {"disks", "jobs", "images"}
+    logos = [attrs for tag, attrs in markup.elements if tag == "img"]
+    assert len(logos) == 2  # Login and dashboard.
+    assert all(logo["src"] == "/static/img/logo.png" and logo["alt"] for logo in logos)
+    assert any(tag == "link" and attrs.get("rel") == "icon" and attrs.get("href") == "/static/img/favicon.png"
+               for tag, attrs in markup.elements)
+    for asset in ("logo.png", "favicon.png"):
+        image = client.get(f"/static/img/{asset}")
+        assert image.status_code == 200
+        assert image.headers["content-type"] == "image/png"
+        assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
+    for tag, attrs in markup.elements:
+        assert tag != "style"
+        assert "style" not in attrs
+        assert not any(attr.startswith("on") for attr in attrs)
+        if tag == "script":
+            assert attrs.get("src") == "/static/app.js"
+    csp = response.headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "style-src 'self'" in csp
+    assert "unsafe-inline" not in csp
 
 
 def test_queued_disk_disappears_without_waiting_for_a_slot(cfg, inv, logged):

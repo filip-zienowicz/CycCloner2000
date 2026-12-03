@@ -2,12 +2,14 @@
 <html lang="pl">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CycCloner2000 — stacja klonująca</title>
+  <title>CycCloner2000 — Cycrus</title>
+  <link rel="icon" type="image/png" href="/static/img/favicon.png">
   <link rel="stylesheet" href="/static/app.css"><script src="/static/app.js" defer></script>
 </head>
 <body>
   <div id="login-view" class="login-wrap">
     <form id="login-form" class="panel login">
+      <img class="login-logo" src="/static/img/logo.png" alt="Cycrus Dynamics">
       <p class="eyebrow">STACJA KLONUJĄCA</p><h1>CycCloner2000</h1>
       <p>Zaloguj się, aby zarządzać kopiami i dyskami.</p>
       <label>Login<input id="username" autocomplete="username" required></label>
@@ -16,7 +18,7 @@
     </form>
   </div>
   <main id="dashboard" hidden>
-    <header><div><p class="eyebrow">STACJA KLONUJĄCA</p><h1>CycCloner2000</h1></div><div class="toolbar"><span id="connection" role="status">Łączenie…</span><button id="logout" class="secondary">Wyloguj</button></div></header>
+    <header class="app-header"><div class="brand"><img class="brand-logo" src="/static/img/logo.png" alt="Cycrus Dynamics"><div><p class="eyebrow">STACJA KLONUJĄCA</p><h1>CycCloner2000</h1><p id="station" class="muted" hidden></p></div></div><div class="toolbar"><span id="connection" role="status">Łączenie…</span><button id="logout" class="secondary">Wyloguj</button></div></header>
     <p id="notice" class="notice" role="alert" hidden></p>
     <section class="controls">
       <form id="clone-form" class="panel"><h2>1. Kopia dysku wzorcowego</h2>
@@ -26,14 +28,18 @@
       </form>
       <form id="restore-form" class="panel"><h2>2. Wgranie obrazu na dyski</h2>
         <label>Obraz<select id="image" required><option value="">Wybierz obraz</option></select></label>
-        <p id="image-details" class="muted">Zaznacz dyski docelowe na kafelkach poniżej.</p>
-        <div class="toolbar"><button id="select-free" type="button" class="secondary">Zaznacz wszystkie wolne</button><button id="deselect" type="button" class="secondary">Odznacz</button></div>
+        <p id="image-details" class="muted">Zaznacz dyski docelowe na liście poniżej.</p>
         <button id="restore-button" type="submit">Wgraj na wybrane (0)</button>
       </form>
     </section>
-    <section><div class="section-title"><h2>Dyski</h2><span id="disk-count" class="muted"></span></div><p class="muted">Lista odświeża się co 2 s. SYSTEMOWY i zamontowane dyski są zablokowane. Brak jednoznacznego SERIAL/WWN blokuje wybór.</p><div id="disks" class="disk-grid"></div></section>
-    <section class="panel"><div class="section-title"><h2>Zadania i historia</h2><button id="clear-jobs" class="secondary">Wyczyść zakończone</button></div><p id="queue-info" class="muted"></p><div id="jobs" class="job-list"></div></section>
-    <section class="panel"><h2>Obrazy</h2><div class="table-scroll"><table><thead><tr><th>Nazwa / data</th><th>System / boot</th><th>Na dysku</th><th>Wymagany dysk</th><th></th></tr></thead><tbody id="images"></tbody></table></div></section>
+    <section class="panel list-panel" aria-labelledby="disks-title">
+      <div class="section-title"><h2 id="disks-title">Dyski</h2><span id="disk-count" class="muted"></span></div>
+      <p class="muted">Odświeżanie co 2 s · kolejność według nazwy dysku. Dyski systemowe, zamontowane i zajęte są zablokowane. Wybór wymaga jednoznacznego SERIAL/WWN.</p>
+      <div class="toolbar selection-toolbar"><button id="select-free" type="button" class="secondary">Zaznacz wszystkie wolne</button><button id="deselect" type="button" class="secondary">Odznacz</button><span id="selected-count" role="status">Zaznaczono: 0</span></div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Lista dysków — przewiń poziomo, aby zobaczyć wszystkie kolumny"><table class="disk-table"><thead><tr><th scope="col"><span class="sr-only">Wybór</span></th><th scope="col" aria-sort="ascending">Dysk ↑</th><th scope="col">Numer seryjny</th><th scope="col">Model</th><th scope="col">Rozmiar</th><th scope="col">SMART</th><th scope="col">Stan</th><th scope="col">Postęp</th><th scope="col">Akcje</th></tr></thead><tbody id="disks"></tbody></table></div>
+    </section>
+    <section class="panel list-panel" aria-labelledby="jobs-title"><div class="section-title"><h2 id="jobs-title">Zadania i historia</h2><button id="clear-jobs" class="secondary">Wyczyść zakończone</button></div><p id="queue-info" class="muted"></p><div class="table-scroll" tabindex="0" role="region" aria-label="Zadania i historia"><table class="job-table"><thead><tr><th scope="col">Czas</th><th scope="col">Rodzaj</th><th scope="col">Obraz</th><th scope="col">Dysk / SERIAL</th><th scope="col">Wynik</th><th scope="col">Czas trwania</th><th scope="col">Postęp</th><th scope="col">Log / akcje</th></tr></thead><tbody id="jobs"></tbody></table></div></section>
+    <section class="panel list-panel" aria-labelledby="images-title"><h2 id="images-title">Obrazy</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Lista obrazów"><table class="image-table"><thead><tr><th scope="col">Nazwa</th><th scope="col">Data</th><th scope="col">OS</th><th scope="col">Boot</th><th scope="col">Rozmiar</th><th scope="col">Wymagana pojemność</th><th scope="col">Kompletność</th><th scope="col">Akcje</th></tr></thead><tbody id="images"></tbody></table></div></section>
   </main>
   <dialog id="confirm-dialog"><form method="dialog"><h2 id="confirm-title"></h2><p id="confirm-description"></p><pre id="confirm-list"></pre><label>Wpisz TAK, aby potwierdzić<input id="confirm-word" autocomplete="off" required pattern="TAK"></label><div class="toolbar"><button id="confirm-cancel" type="button" class="secondary">Wróć</button><button id="confirm-submit" type="submit" class="danger">Potwierdź</button></div></form></dialog>
 </body>
