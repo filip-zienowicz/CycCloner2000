@@ -40,6 +40,8 @@ load_config() {
     local config_file
 
     if [ -n "${CYC_CONFIG:-}" ]; then
+        # The web supervisor explicitly opts out of host/CLI configuration.
+        [ "$CYC_CONFIG" != /dev/null ] || return 0
         if [ ! -f "$CYC_CONFIG" ]; then
             printf 'Config file not found: %s\n' "$CYC_CONFIG" >&2
             return 1
@@ -636,6 +638,7 @@ backup_partition() {
     fs_type=$(get_filesystem_type "$partition") || fs_type=""
     local part_type
     part_type=$(lsblk -dnro PARTTYPE "$partition") || return 1
+    log_info "Backing up $partition (filesystem: $fs_type)..."
     case "${part_type,,}" in
         0x5|0x05|0xf|0x0f|0x85)
             # An MBR extended partition is a container, not a byte image.
@@ -644,8 +647,6 @@ backup_partition() {
             ;;
     esac
     printf 'dd\n' > "${output_file}.type" || return 1
-
-    log_info "Backing up $partition (filesystem: $fs_type)..."
 
     # Verify partition exists and is not mounted
     if [ ! -b "$partition" ]; then
@@ -1381,6 +1382,7 @@ restore_to_disk() (
         targets+=("$target_part")
     done
     for ((i=1; i<=partition_count; i++)); do
+        log_info "Restoring partition $i/$partition_count to ${targets[$((i-1))]}..."
         restore_partition "${targets[$((i-1))]}" "$backup_path/partition_${i}.img.gz" || return 1
     done
     install_bootloader "$target_disk" "$backup_path" || return 1

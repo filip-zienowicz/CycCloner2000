@@ -1,0 +1,82 @@
+name: docker
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'cyc-cloner.sh'
+      - 'web/**'
+      - 'Dockerfile'
+      - 'docker-compose.yml'
+      - 'deploy/**'
+      - 'tests/**'
+      - '.github/workflows/docker.yml'
+  pull_request:
+    paths:
+      - 'cyc-cloner.sh'
+      - 'web/**'
+      - 'Dockerfile'
+      - 'docker-compose.yml'
+      - 'deploy/**'
+      - 'tests/**'
+      - '.github/workflows/docker.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/cyccloner2000
+
+jobs:
+  test:
+    # Repo publiczne: zostaje na runnerach GitHuba (PR z forka nie wchodzi na nasze maszyny).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: for script in cyc-cloner.sh install.sh deploy/*.sh tests/*.sh; do bash -n "$script"; done
+      - run: shellcheck -S warning cyc-cloner.sh install.sh deploy/*.sh tests/*.sh
+      - run: bash tests/parsing.sh && bash tests/engine-web.sh
+      - run: |
+          python -m pip install -r web/requirements-test.txt
+          python -m pytest -q web/tests
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=ref,event=tag
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CYC_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

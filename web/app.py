@@ -28,6 +28,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from web.reporting import Reporter
+
 LOG = logging.getLogger("cyc.web")
 ACTIVE = {"queued", "running", "cancelling"}
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -139,6 +141,8 @@ class Inventory:
         self.protection_ok = False
         self.smart_cache = {}
         self.last_refresh = 0
+        self.failure_since = None
+        self.failure_reported = False
 
     def serial(self, path):
         # Query every snapshot: sdX may now be a different physical device.
@@ -150,7 +154,7 @@ class Inventory:
             return ""
 
     def snapshot(self):
-        disks = parse_lsblk(json.loads(command(LSBLK)), self.serial)
+        disks = parse_lsblk(json.loads(command(LSBLK, timeout=20)), self.serial)
         host_entries = mount_entries(self.cfg.host_mountinfo.read_text()) if self.cfg.host_mountinfo.exists() else []
         local_entries = mount_entries(Path("/proc/1/mountinfo").read_text())
         protected = set()
@@ -193,10 +197,19 @@ class Inventory:
             self.disks, self.protection_ok = disks, protection_ok
             self.error = "" if protection_ok else "Nie ustalono dysku systemowego. Ustaw CYC_PROTECTED_SERIALS lub CYC_PROTECTED_DISKS. Operacje zablokowane."
             self.last_refresh = time.time()
+            self.visibility(protection_ok)
         except Exception as exc:
             self.error = "Błąd wykrywania dysków: " + str(exc)
             self.protection_ok = False
+            self.visibility(False)
             raise HTTPException(503, self.error) from exc
+
+    def visibility(self, ok):
+        if ok:
+            self.failure_since = None
+            self.failure_reported = False
+        elif self.failure_since is None:
+            self.failure_since = time.monotonic()
 
     def rescan(self):
         for scan in Path("/sys/class/scsi_host").glob("host*/scan"):
@@ -208,15 +221,29 @@ class Inventory:
 
     async def loop(self, manager):
         while True:
-            with contextlib.suppress(HTTPException):
-                await self.refresh()
-            async with manager.lock:
-                if self.protection_ok:
-                    manager.check_missing(self.disks)
-                else:
-                    # Loss of visibility is unsafe while a process can still write.
-                    manager.stop_running("Utracono bezpieczny odczyt listy dysków")
+            await self.poll(manager)
             await asyncio.sleep(2)
+
+    async def poll(self, manager):
+        ok = False
+        try:
+            await self.refresh()
+            ok = self.protection_ok
+        except HTTPException:
+            pass
+        async with manager.lock:
+            self.visibility(ok)
+            if ok:
+                manager.check_missing(self.disks)
+            else:
+                # Retain the last snapshot for display; block new starts, but
+                # tolerate transient lsblk failures during heavy I/O.
+                manager.missing.clear()
+                if time.monotonic() - self.failure_since >= 30:
+                    if not self.failure_reported:
+                        manager.reporter.inventory(self.error)
+                        self.failure_reported = True
+                    manager.stop_running("Utracono bezpieczny odczyt listy dysków przez co najmniej 30 s")
 
     async def rescan_loop(self):
         while True:
@@ -253,7 +280,7 @@ def progress(line, job):
         job.update(partition=job.get("partition", 0) + 1, partition_path=match[1], partition_bytes=0, bytes_copied=0, percent=0, stage="partycja")
     if "partition table" in line.lower():
         job.update(stage="tablica partycji", percent=0)
-    if "Installing bootloader" in line or "Installing GRUB" in line:
+    if re.search(r"Installing .*?(?:bootloader|GRUB)", line):
         job.update(stage="bootloader", percent=0)
     match = re.search(r"Completed:\s*([\d.]+)%", line, re.I)
     if match:
@@ -268,7 +295,7 @@ def progress(line, job):
 
 
 class Manager:
-    def __init__(self, cfg, inventory):
+    def __init__(self, cfg, inventory, reporter=None):
         self.cfg, self.inventory = cfg, inventory
         self.jobs = {}
         self.processes = {}
@@ -277,6 +304,8 @@ class Manager:
         self.wake = asyncio.Event()
         self.stopping = False
         self.history = cfg.data / "jobs.json"
+        self.missing = {}
+        self.reporter = reporter or Reporter(cfg)
 
     def load(self):
         if self.history.exists():
@@ -284,8 +313,10 @@ class Manager:
             self.jobs = {job["id"]: job for job in json.loads(self.history.read_text())}
             for job in self.jobs.values():
                 if job["status"] in ACTIVE:
-                    job.update(status="error", error="przerwane restartem", finished=time.time())
+                    job.update(status="error", error="przerwane restartem", finished=time.time(), warning=True)
+                    job.pop("report_scheduled", None)
                     self.append(job, "[ERROR] przerwane restartem")
+                    self.reporter.job(job)
             self.save()
 
     def save(self):
@@ -303,7 +334,9 @@ class Manager:
         with self.log_path(job).open("a") as stream:
             stream.write(line + "\n")
         job["tail"] = (job.get("tail", []) + [line])[-20:]
+        job["report_tail"] = (job.get("report_tail", []) + [line])[-30:]
         if "[ERROR]" in line:
+            job.setdefault("first_error", line)
             job["errors"] = (job.get("errors", []) + [line])[-5:]
 
     def busy(self):
@@ -385,9 +418,12 @@ class Manager:
         if job["status"] not in ACTIVE:
             raise HTTPException(409, "Zadanie jest już zakończone")
         job["error"] = reason
+        job["operator_cancelled"] = reason == "Anulowano przez operatora"
+        job["warning"] = not job["operator_cancelled"]
         self.append(job, "[ERROR] " + reason)
         if job["status"] == "queued":
             job.update(status="error", finished=time.time())
+            self.reporter.job(job)
         else:
             job["status"] = "cancelling"
             self.signal_group(job["id"], signal.SIGTERM)
@@ -407,12 +443,16 @@ class Manager:
     def check_missing(self, disks):
         for job in self.jobs.values():
             if job["status"] not in {"queued", "running"}:
+                self.missing.pop(job["id"], None)
                 continue
             found = [d for d in disks if d["identity"] == job["identity"] and d["identifiable"]]
             if (len(found) != 1 or not self.same_disk(job["disk"], found[0]) or
                     (job["status"] == "running" and found[0]["path"] != job["disk"]["path"])):
-                self.cancel(job, "dysk zniknął (lub zmienił nazwę / tożsamość)")
+                self.missing[job["id"]] = self.missing.get(job["id"], 0) + 1
+                if self.missing[job["id"]] >= 2:
+                    self.cancel(job, "dysk zniknął (lub zmienił nazwę / tożsamość)")
                 continue
+            self.missing.pop(job["id"], None)
             for part in found[0]["partitions"]:
                 if part["path"] == job.get("partition_path"):
                     job["partition_bytes"] = part["size"]
@@ -426,11 +466,23 @@ class Manager:
                     if job["status"] != "queued" or count >= self.cfg.parallel:
                         continue
                     try:
-                        await self.inventory.refresh()
-                        disk = self.disk(job["identity"])
-                        self.validate_disk(disk, job["id"])
+                        try:
+                            await self.inventory.refresh()
+                        except HTTPException as exc:
+                            if exc.status_code == 503:
+                                continue
+                            raise
+                        if not self.inventory.protection_ok:
+                            continue
+                        # The inventory loop confirms disappearance in two
+                        # snapshots; a queued job must wait for that decision.
+                        try:
+                            disk = self.disk(job["identity"])
+                        except HTTPException:
+                            continue
                         if not self.same_disk(job["disk"], disk):
-                            raise HTTPException(409, "Zmieniono parametry dysku od chwili wyboru")
+                            continue
+                        self.validate_disk(disk, job["id"])
                         if job["kind"] == "restore":
                             meta = image_metadata(self.cfg.images, job["image"])
                             if not meta["restorable"] or disk["size"] < meta["required_bytes"]:
@@ -442,8 +494,6 @@ class Manager:
                         env = dict(os.environ, BACKUP_DIR=str(self.cfg.images), LOG_FILE="/dev/stderr",
                                    CYC_CONFIG="/dev/null", AUTO_REFRESH_DISKS="true", CYC_SKIP_GLOBAL_REFRESH="true", PYTHONUNBUFFERED="1",
                                    LC_ALL="C", PIGZ="-p " + str(max(1, int(os.getenv("CYC_PIGZ_THREADS", "2")))))
-                        if job["kind"] == "clone":
-                            (self.cfg.images / f".{job['image']}.cyc-incomplete").write_text(job["id"])
                         proc = await asyncio.create_subprocess_exec(self.cfg.engine, *args, env=env,
                                                                    stdout=asyncio.subprocess.PIPE,
                                                                    stderr=asyncio.subprocess.STDOUT,
@@ -454,6 +504,7 @@ class Manager:
                     except Exception as exc:
                         job.update(status="error", finished=time.time(), error=str(getattr(exc, "detail", exc)))
                         self.append(job, "[ERROR] " + job["error"])
+                        self.reporter.job(job)
                     self.save()
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=1)
@@ -493,6 +544,7 @@ class Manager:
             else:
                 job.update(percent=100, stage="zakończono")
                 if job["kind"] == "clone":
+                    # Clean up a sentinel left by an older GUI before mkdir.
                     (self.cfg.images / f".{job['image']}.cyc-incomplete").unlink(missing_ok=True)
         except Exception as exc:
             self.signal_group(job["id"], signal.SIGKILL)
@@ -503,13 +555,14 @@ class Manager:
             # Kill lingering descendants before releasing the disk reservation.
             self.signal_group(job["id"], signal.SIGKILL)
             self.processes.pop(job["id"], None)
+            self.reporter.job(job)
             self.save()
             self.wake.set()
 
     async def close(self):
         self.stopping = True
         for job in self.jobs.values():
-            if job["status"] in ACTIVE:
+            if job["status"] in {"queued", "running"}:
                 self.cancel(job, "przerwane restartem")
         if self.tasks:
             await asyncio.gather(*list(self.tasks), return_exceptions=True)
@@ -524,7 +577,7 @@ def image_metadata(root, name):
     with contextlib.suppress(OSError):
         for line in (path / "metadata.txt").read_text()[:65536].splitlines():
             key, sep, value = line.partition("=")
-            if sep:
+            if sep and key not in values:
                 values[key] = value
     def number(key):
         try:
@@ -533,16 +586,48 @@ def image_metadata(root, name):
             return 0
     count = number("PARTITION_COUNT")
     required = number("SOURCE_SIZE_BYTES")
-    complete = bool(count and required and values.get("FAILED_PARTITIONS") == "0"
-                    and not (root / f".{name}.cyc-incomplete").exists())
-    if count > 10000:
+    # Mirror validate_backup's on-disk contract without executing a disk tool.
+    # Keep recognizing the old GUI sentinel, but only the engine writes new ones.
+    version = values.get("BACKUP_FORMAT_VERSION", "")
+    boot = values.get("BOOT_MODE", "?")
+    complete = bool(0 < count <= 4096 and required and
+                    re.fullmatch(r"[1-9][0-9]{0,3}", values.get("PARTITION_COUNT", "")) and
+                    values.get("FAILED_PARTITIONS", "") in {"", "0"} and
+                    version in {"", "1", "2", "3"} and
+                    not (path / "backup.incomplete").exists() and
+                    not (root / f".{name}.cyc-incomplete").exists() and
+                    (version != "3" or ((path / "backup.complete").is_file() and
+                                        values.get("BOOT_MODE") in {"UEFI", "BIOS"})))
+    try:
+        table = (path / "partition-table.sfdisk").read_text()
+        if version != "3":
+            boot = "UEFI" if re.search(r"type=\s*(?:c12a7328-f81f-11d2-ba4b-00a0c93ec93b|ef)(?:,|\s|$)", table, re.I) else "BIOS"
+        rows = [line for line in table.splitlines() if line.startswith("/dev/")]
+        numbers = [re.search(r"(\d+)$", row.split(":", 1)[0].strip())[1] for row in rows]
+        complete &= len(numbers) == count
+        if "label: dos" in table.splitlines():
+            complete &= (path / "mbr-backup.bin").stat().st_size == 446
+        seen = set()
+        for i in range(1, count + 1) if complete else ():
+            image = path / f"partition_{i}.img.gz"
+            mapping = Path(str(image) + ".partnum")
+            info = path / f"partition_{i}.info"
+            legacy = re.match(r"^/dev/[^:]*?([0-9]+):", info.read_text().splitlines()[0]) if info.is_file() and info.stat().st_size else None
+            part = mapping.read_text().rstrip("\n") if mapping.is_file() else legacy[1] if legacy else numbers[i - 1]
+            complete &= bool(re.fullmatch(r"[1-9][0-9]*", part) and part in numbers and part not in seen)
+            seen.add(part)
+            sidecar = Path(str(image) + ".type")
+            kind = sidecar.read_text().rstrip("\n") if sidecar.is_file() else ""
+            if kind == "extended":
+                row = rows[numbers.index(part)]
+                ptype = re.search(r"\btype=\s*([^,\s]+)", row)
+                complete &= bool(ptype and ptype[1].lower() in {"5", "05", "f", "0f", "85", "0x5", "0x05", "0xf", "0x0f", "0x85"})
+            elif kind != "swap":
+                complete &= kind in {"", "dd", "partclone"} and image.is_file() and image.stat().st_size > 0
+    except (OSError, ValueError, TypeError, IndexError):
         complete = False
-    elif complete:
-        complete = ((path / "partition-table.sgdisk").is_file() or
-                    (path / "partition-table.sfdisk").is_file()) and all((path / f"partition_{i}.img.gz").is_file() or
-                       (path / f"partition_{i}.img.gz.type").is_file() for i in range(1, count + 1))
     return dict(name=name, date=values.get("BACKUP_DATE", ""), os=values.get("OS_TYPE", "?"),
-                boot=values.get("BOOT_MODE", "?"), required_bytes=required, partitions=count,
+                boot=boot, required_bytes=required, partitions=count,
                 restorable=complete)
 
 
@@ -588,10 +673,10 @@ def require_confirm(body):
         raise HTTPException(422, "Wpisz TAK, aby potwierdzić")
 
 
-def create_app(cfg=None, inventory=None):
+def create_app(cfg=None, inventory=None, reporter=None):
     cfg = cfg or Settings()
     inv = inventory or Inventory(cfg)
-    manager = Manager(cfg, inv)
+    manager = Manager(cfg, inv, reporter)
     attempts = defaultdict(deque)
     secret = cfg.secret.encode()
     image_cache = {"items": [], "error": "", "updated": 0}
@@ -634,6 +719,7 @@ def create_app(cfg=None, inventory=None):
                     task.cancel()
                 await asyncio.gather(*background, return_exceptions=True)
                 await manager.close()
+                manager.reporter.close()
         finally:
             lockfile.close()
 
@@ -655,8 +741,12 @@ def create_app(cfg=None, inventory=None):
 
     @app.middleware("http")
     async def auth(request, call_next):
+        if request.client:
+            manager.reporter.bind_client_ip(request.client.host)
         if request.url.path.startswith("/api/"):
-            if request.url.path != "/api/login" and not session(request.cookies.get("cyc_session", "")):
+            local_busy = (request.method == "GET" and request.url.path == "/api/busy" and
+                          request.client is not None and request.client.host in {"127.0.0.1", "::1"})
+            if request.url.path != "/api/login" and not local_busy and not session(request.cookies.get("cyc_session", "")):
                 return JSONResponse({"detail": "Zaloguj się"}, 401)
             if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("X-CYC-Request") != "1":
                 return JSONResponse({"detail": "Brak nagłówka ochrony CSRF"}, 403)
@@ -699,6 +789,11 @@ def create_app(cfg=None, inventory=None):
     @app.get("/health")
     async def health():
         return {"status": "ok"}
+
+    @app.get("/api/busy")
+    async def busy():
+        active = sum(job["status"] in ACTIVE for job in manager.jobs.values())
+        return {"busy": bool(active), "active": active}
 
     @app.get("/api/state")
     async def state():

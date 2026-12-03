@@ -1,6 +1,10 @@
 services:
   cyccloner:
-    build: .
+    image: ghcr.io/filip-zienowicz/cyccloner2000:${CYC_TAG:-latest}
+    build:
+      context: .
+      args:
+        CYC_VERSION: ${CYC_VERSION:-dev}
     privileged: true
     init: true
     restart: unless-stopped
@@ -8,6 +12,9 @@ services:
     ports:
       - "${CYC_PORT:-8080}:8080"
     environment:
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+      CYC_STATION: ${CYC_STATION:-}
       CYC_USER: ${CYC_USER:-admin}
       CYC_PASSWORD: ${CYC_PASSWORD:?Ustaw CYC_PASSWORD w pliku .env}
       CYC_SECRET: ${CYC_SECRET:-}

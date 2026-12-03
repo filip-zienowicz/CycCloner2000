@@ -1,4 +1,6 @@
 FROM ubuntu:26.04
+ARG CYC_VERSION=dev
+ENV CYC_VERSION=${CYC_VERSION}
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 BACKUP_DIR=/images
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash coreutils grep sed gawk findutils procps \

@@ -105,28 +105,63 @@ sudo ./cyc-cloner.sh menu
 sudo ./cyc-cloner.sh --help
 ```
 
+## Instalacja na serwerze (jednym poleceniem)
+
+Na stacji Ubuntu 26.04:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/filip-zienowicz/CycCloner2000/main/deploy/install-server.sh | sudo bash
+```
+
+Instalator doinstaluje `docker.io` i `docker-compose-v2`, zapyta o hasło panelu
+(login `admin`), wygeneruje losowy `CYC_SECRET` i uruchomi obraz GHCR oraz timer.
+Hasło można też przekazać przez env `CYC_PASSWORD`; opcjonalnie `SENTRY_DSN`.
+Pliki i dane trafiają do `/opt/cyccloner`; konfiguracja jest w `.env` (tryb 600).
+Ponowne uruchomienie zachowuje hasło, klucz i działającą stację. Po instalacji
+ustaw magazyn `IMAGES_DIR` i ochronę dysków w `.env`, sprawdź oznaczenia w panelu
+pod `http://ADRES_STACJI:8080` przed pierwszym klonowaniem.
+
+## Aktualizacje automatyczne
+
+Timer `cyccloner-update.timer` co 15 minut pobiera obraz
+`ghcr.io/filip-zienowicz/cyccloner2000:latest` oraz pliki compose/deploy z gałęzi
+`main`. Pliki podmienia po sprawdzeniu składni skryptów i `docker compose config -q`;
+`.env` i dane pozostają zachowane. Zadania queued/running/cancelling odkładają
+aktualizację; działający kontener bez odpowiedzi API również ją blokuje.
+Kontener zatrzymany zostanie uruchomiony. Sprawdzenie `/api/busy` odbywa się przez
+`docker compose exec` na loopback wewnątrz kontenera, bez logowania.
+
+Logi: `journalctl -u cyccloner-update.service` lub `journalctl -t cyccloner-update`.
+Ręczne sprawdzenie: `sudo systemctl start cyccloner-update.service`.
+Wyłączenie: `sudo systemctl disable --now cyccloner-update.timer`.
+`CYC_TAG=sha-…` w `.env` przypina obraz; lokalny build nadal jest możliwy przez
+`docker compose up -d --build` (repozytorium z Dockerfile).
+Publikacja obrazu w GitHub Actions następuje po testach, z tagiem `latest`, `sha-…`
+i wersją commita w `CYC_VERSION`.
+
+## Raportowanie błędów (GlitchTip)
+
+Domyślnie wyłączone. W `.env` ustaw `SENTRY_DSN` projektu GlitchTip/Sentry,
+`SENTRY_ENVIRONMENT=production` i `CYC_STATION` (hostname stacji; instalator go wpisuje).
+Zastosuj konfigurację przez `docker compose up -d` przy wolnej stacji.
+Raporty zawierają wyjątki FastAPI i błędy zadań: obraz, SERIAL/WWN, model, rozmiar,
+etap, partycję, kod wyjścia i ostatnie 30 linii logu. Wersja pochodzi z obrazu
+(`ARG CYC_VERSION` przy lokalnym buildzie). Te same błędy grupują się niezależnie
+od numeru dysku i liczb w komunikacie; konkretny dysk widać w tagach.
+
+Anulowanie przez operatora nie jest zgłaszane. Restart, utrata dysku oraz awaria
+wykrywania utrzymująca się co najmniej 30 s to ostrzeżenia (wykrywanie: raz na epizod).
+Wysyłka działa w tle; brak sieci nie blokuje klonowania. Filtr usuwa ciasteczka,
+Authorization/Cookie, body, IP klienta i hasło; lokalne zmienne i tracing są wyłączone.
+Konfiguracja SDK: [dokumentacja Sentry](https://docs.sentry.io/platforms/python/configuration/options/).
+
 ## Web GUI (docker compose)
 
 Stacja **Ubuntu 26.04, amd64**, Docker Engine + Compose v2. Panel działa jako root
-w kontenerze `ubuntu:26.04`. Instalacja Dockera z oficjalnego repozytorium
-([instrukcja Docker dla Ubuntu](https://docs.docker.com/engine/install/ubuntu/)):
+w kontenerze `ubuntu:26.04`. Docker z pakietów Ubuntu:
 
 ```bash
-sudo apt update
-sudo apt install -y ca-certificates curl
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
-sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF_DOCKER
-Types: deb
-URIs: https://download.docker.com/linux/ubuntu
-Suites: resolute
-Components: stable
-Architectures: amd64
-Signed-By: /etc/apt/keyrings/docker.asc
-EOF_DOCKER
-sudo apt update
-sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo apt update && sudo apt install -y docker.io docker-compose-v2
 sudo systemctl enable --now docker
 ```
 
@@ -164,12 +199,15 @@ limit logowania: 5 prób/minutę/IP. Nie ma domyślnego hasła.
   „Wyczyść zakończone” usuwa ich historię i logi. Logi zadań nie są automatycznie
   rotowane; rotacja `json-file` dotyczy logów serwera.
 - Lista dysków odświeża się co 2 s; skan SCSI i `udevadm settle` działają w tle co
-  około 5 s, bez globalnego `partprobe`. `CYC_SMART=true` włącza `smartctl -H`
+  około 5 s, bez globalnego `partprobe`. Timeout `lsblk` wynosi 20 s; pojedynczy
+  błąd pokazuje ostrzeżenie, a utrata odczytu przez co najmniej 30 s przerywa zadania.
+  `CYC_SMART=true` włącza `smartctl -H`
   z cache 5 minut; część mostków USB nie udostępnia SMART.
 - Nazwa sdX służy wyświetlaniu. Rezerwacje używają WWN albo serialu. Dysk bez obu
   identyfikatorów lub ze zduplikowanym identyfikatorem jest widoczny, ale zablokowany.
   W kolejce dysk może zmienić sdX; w trakcie pracy zniknięcie, podmiana lub zmiana
-  ścieżki kończy zadanie błędem. Odczyt co 2 s zostawia krótkie okno detekcji:
+  ścieżki potwierdzone w dwóch kolejnych odczytach kończy zadanie błędem.
+  Odczyt co 2 s (dłużej przy obciążeniu) zostawia okno detekcji:
   **nie wyjmuj aktywnych dysków**, hot-swap wykonuj po zakończeniu zadania.
 
 ### Ochrona dysków i bezpieczeństwo
@@ -192,14 +230,16 @@ wszystkie operacje. Sprawdź oznaczenia SYSTEMOWY przed pierwszym użyciem.
 
 Obrazy przechowuj na zamontowanym magazynie niewybieranym do klonowania. Obraz
 bez metadanych, pojemności źródła, tablicy partycji lub kompletu plików partycji
-nie jest dostępny do wgrania. Tworzenie przez GUI zostawia znacznik
-`.<nazwa>.cyc-incomplete` obok katalogu obrazu aż do poprawnego zakończenia;
-przerwane kopie pozostają niedostępne także po wyczyszczeniu historii.
+nie jest dostępny do wgrania. Skrypt tworzy `backup.incomplete` w katalogu obrazu, a po sukcesie
+zapisuje `backup.complete` i usuwa znacznik niekompletności. Format 3 wymaga
+znacznika ukończenia; stare obrazy bez znacznika są dostępne po sprawdzeniu
+metadanych, tablicy, mapowania i wszystkich partycji. Stary znacznik GUI
+`.<nazwa>.cyc-incomplete` nadal blokuje niedokończone kopie. Wyczyszczenie historii
+nie zmienia kompletności obrazu.
 Panel nie weryfikuje sum kontrolnych całego obrazu.
 Nie uruchamiaj równolegle niezależnych operacji CLI ani automatycznego montowania
-dysków na stacji — blokady panelu obejmują tylko jego własne zadania. Anulowanie
-w trakcie bootloadera może pozostawić montowania wewnątrz kontenera; przed ponowną
-próbą zrestartuj kontener i sprawdź stan dysku.
+dysków na stacji — blokady panelu obejmują tylko jego własne zadania. Skrypt sprząta montowania przez trap;
+po wymuszonym SIGKILL sprawdź stan dysku przed ponowną próbą.
 
 ### Zasoby i tuning
 
@@ -230,12 +270,13 @@ sudo ./cyc-cloner.sh clone sda moja_kopia
 ```
 
 Bez drugiego argumentu nazwa nadal ma format `<dysk>_<data>`. Jawna nazwa jest
-walidowana i wymaga nieistniejącego katalogu. Jedyna dodatkowa zmiana silnika to
+walidowana i wymaga nieistniejącego katalogu (także domyślna nazwa nie nadpisuje obrazu).
+
 `CYC_SKIP_GLOBAL_REFRESH=true`: pomija globalny rescan/partprobe w procesach
 uruchamianych przez GUI; odświeżanie własnego celu pozostaje aktywne. GUI używa
 `CYC_CONFIG=/dev/null`, `BACKUP_DIR=/images` i `LOG_FILE=/dev/stderr`, aby nie czytać
 lokalnej konfiguracji CLI i zbierać także stderr partclone/dd. Linie `[ERROR]`
-traktuje jako błąd nawet przy kodzie 0 (obecny `clone` może tak zakończyć pracę).
+traktuje jako błąd także przy kodzie 0. Skrypt zwraca błąd po nieudanej partycji.
 Uruchamiaj **jeden worker** uvicorn; blokada pliku w `/data` chroni przed przypadkowym
 uruchomieniem drugiej instancji na tych samych danych.
 
@@ -246,9 +287,10 @@ przez `CYC_CLONER_BIN` wyłącznie w testach:
 python3 -m venv .venv-web
 .venv-web/bin/pip install -r web/requirements-test.txt
 .venv-web/bin/python -m pytest web/tests -q
-bash -n cyc-cloner.sh install.sh
+for script in cyc-cloner.sh install.sh deploy/*.sh tests/*.sh; do bash -n "$script"; done
+bash tests/parsing.sh && bash tests/engine-web.sh
 # Jeśli zainstalowany:
-shellcheck cyc-cloner.sh install.sh
+shellcheck -S warning cyc-cloner.sh install.sh deploy/*.sh tests/*.sh
 ```
 
 Budowę obrazu i próbę sprzętową wykonaj na przeznaczonej do klonowania stacji.

@@ -36,7 +36,7 @@ def make_image(cfg, name="good", required=1000):
     path = cfg.images / name
     path.mkdir()
     (path / "metadata.txt").write_text(f"SOURCE_SIZE_BYTES={required}\nPARTITION_COUNT=2\nFAILED_PARTITIONS=0\nOS_TYPE=LINUX\nBOOT_MODE=UEFI\nBACKUP_DATE=2026-12-03\n")
-    (path / "partition-table.sfdisk").write_text("fake table")
+    (path / "partition-table.sfdisk").write_text("label: gpt\n/dev/sda1 : start=2048, size=1, type=83\n/dev/sda2 : start=2049, size=1, type=82\n")
     for i in (1, 2):
         (path / f"partition_{i}.img.gz").write_bytes(b"not a real image")
     return path

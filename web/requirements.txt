@@ -13,3 +13,6 @@ starlette==1.10.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 uvicorn==0.55.0
+sentry-sdk==2.73.0
+certifi==2026.11.20
+urllib3==2.8.0

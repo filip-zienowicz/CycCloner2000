@@ -1,0 +1,9 @@
+[Unit]
+Description=CycCloner2000 - aktualizacja obrazu z GHCR
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=CYC_DIR=/opt/cyccloner
+ExecStart=/opt/cyccloner/deploy/cyccloner-update.sh

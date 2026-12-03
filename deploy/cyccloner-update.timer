@@ -1,0 +1,10 @@
+[Unit]
+Description=CycCloner2000 - sprawdzanie aktualizacji co 15 min
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
