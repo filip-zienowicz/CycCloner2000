@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 set -o pipefail
 
 # install.sh - prepares a Linux cloning host for CycCloner2000.
@@ -29,12 +30,15 @@ replace_block() {
 
     touch "$file"
 
-    if grep -q "$begin" "$file"; then
+    if grep -Fq "$begin" "$file"; then
+        if ! grep -Fq "$end" "$file"; then
+            echo "[ERROR] Unterminated CycCloner2000 block in $file"
+            return 1
+        fi
         sed -i "/$begin/,/$end/d" "$file"
     fi
 
     {
-        echo ""
         echo "$begin"
         printf '%s\n' "$content"
         echo "$end"
@@ -43,8 +47,8 @@ replace_block() {
 
 install_packages() {
     if ! command -v apt-get >/dev/null 2>&1; then
-        echo "[WARN] apt-get not found; skipping package installation"
-        return 0
+        echo "[ERROR] apt-get not found; install dependencies manually and use --no-packages"
+        return 1
     fi
 
     echo "[1/6] Installing required packages..."
@@ -56,6 +60,14 @@ install_packages() {
         pigz \
         gdisk \
         util-linux \
+        fdisk \
+        mount \
+        procps \
+        coreutils \
+        grep \
+        sed \
+        gawk \
+        efibootmgr \
         ntfs-3g \
         grub2-common \
         grub-efi-amd64-bin \
@@ -93,25 +105,46 @@ replace_block /etc/security/limits.conf "$LIMITS_BEGIN" "$LIMITS_END" "*    soft
 *    hard    nofile    16384
 root soft    nproc     unlimited
 root hard    nproc     unlimited
-root soft    nofile    unlimited
-root hard    nofile    unlimited"
+root soft    nofile    16384
+root hard    nofile    16384"
 
-echo "[4/6] Configuring /etc/systemd/logind.conf..."
-touch /etc/systemd/logind.conf
-if grep -q '^#*UserTasksMax=' /etc/systemd/logind.conf; then
-    sed -i 's/^#*UserTasksMax=.*/UserTasksMax=16384/' /etc/systemd/logind.conf
-else
-    echo "UserTasksMax=16384" >> /etc/systemd/logind.conf
+echo "[4/6] Configuring systemd user task limits..."
+# UserTasksMax was removed from logind.conf; user slices own this limit.
+mkdir -p /etc/systemd/system/user-.slice.d
+cat > /etc/systemd/system/user-.slice.d/50-cyccloner2000.conf <<'EOF'
+[Slice]
+TasksMax=16384
+EOF
+# Remove only the obsolete value written by previous versions of this installer.
+if [ -f /etc/systemd/logind.conf ]; then
+    sed -i '/^UserTasksMax=16384$/d' /etc/systemd/logind.conf
 fi
 
-echo "[5/6] Configuring /etc/sysctl.conf..."
-replace_block /etc/sysctl.conf "$SYSCTL_BEGIN" "$SYSCTL_END" "kernel.pid_max = 65536
-kernel.threads-max = 65536
-vm.max_map_count = 262144"
+echo "[5/6] Configuring kernel limits..."
+# Never reduce existing host limits (pid_max is commonly already much higher).
+pid_limit=$(sysctl -n kernel.pid_max)
+thread_limit=$(sysctl -n kernel.threads-max)
+map_limit=$(sysctl -n vm.max_map_count)
+[ "$pid_limit" -ge 65536 ] || pid_limit=65536
+[ "$thread_limit" -ge 65536 ] || thread_limit=65536
+[ "$map_limit" -ge 262144 ] || map_limit=262144
+# Migrate our old block without re-applying unrelated entries in sysctl.conf.
+if [ -f /etc/sysctl.conf ] && grep -Fq "$SYSCTL_BEGIN" /etc/sysctl.conf; then
+    grep -Fq "$SYSCTL_END" /etc/sysctl.conf || { echo "[ERROR] Unterminated sysctl block"; exit 1; }
+    sed -i "/$SYSCTL_BEGIN/,/$SYSCTL_END/d" /etc/sysctl.conf
+fi
+mkdir -p /etc/sysctl.d
+cat > /etc/sysctl.d/90-cyccloner2000.conf <<EOF
+kernel.pid_max = $pid_limit
+kernel.threads-max = $thread_limit
+vm.max_map_count = $map_limit
+EOF
 
 echo "[6/6] Applying runtime settings..."
-sysctl -p
-systemctl restart systemd-logind 2>/dev/null || echo "[WARN] Could not restart systemd-logind"
+sysctl -p /etc/sysctl.d/90-cyccloner2000.conf
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
 
 echo ""
 echo "=== DONE ==="
