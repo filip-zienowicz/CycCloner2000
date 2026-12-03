@@ -1,0 +1,46 @@
+services:
+  cyccloner:
+    build: .
+    privileged: true
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    ports:
+      - "${CYC_PORT:-8080}:8080"
+    environment:
+      CYC_USER: ${CYC_USER:-admin}
+      CYC_PASSWORD: ${CYC_PASSWORD:?Ustaw CYC_PASSWORD w pliku .env}
+      CYC_SECRET: ${CYC_SECRET:-}
+      CYC_MAX_PARALLEL: ${CYC_MAX_PARALLEL:-8}
+      CYC_PROTECTED_DISKS: ${CYC_PROTECTED_DISKS:-}
+      CYC_PROTECTED_SERIALS: ${CYC_PROTECTED_SERIALS:-}
+      CYC_COOKIE_SECURE: ${CYC_COOKIE_SECURE:-false}
+      CYC_SMART: ${CYC_SMART:-false}
+      CYC_PIGZ_THREADS: ${CYC_PIGZ_THREADS:-2}
+      BACKUP_DIR: /images
+    volumes:
+      - /dev:/dev
+      - /run/udev:/run/udev:ro
+      - /sys:/sys
+      - /proc:/host/proc:ro
+      - ${IMAGES_DIR:-./images}:/images
+      - ./data:/data
+    cpus: ${CYC_CPUS:-4.0}
+    mem_limit: ${CYC_MEM_LIMIT:-4g}
+    memswap_limit: ${CYC_MEMSWAP_LIMIT:-4g}
+    pids_limit: 1024
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 16384
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

@@ -11,7 +11,7 @@ fi
 INSTALL_PACKAGES=true
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_TARGET="${CONFIG_TARGET:-/etc/cyccloner2000.conf}"
-if [ "${1:-}" = "--no-packages" ]; then
+if [ "${1:-}" = "--no-packages" ] || [ "${1:-}" = "--host-only" ]; then
     INSTALL_PACKAGES=false
 fi
 
@@ -76,7 +76,7 @@ cp -n /etc/security/limits.conf "/etc/security/limits.conf.backup.$STAMP" 2>/dev
 cp -n /etc/systemd/logind.conf "/etc/systemd/logind.conf.backup.$STAMP" 2>/dev/null || true
 cp -n /etc/sysctl.conf "/etc/sysctl.conf.backup.$STAMP" 2>/dev/null || true
 
-if [ -f "$SCRIPT_DIR/cyccloner.conf" ]; then
+if [ "${1:-}" != "--host-only" ] && [ -f "$SCRIPT_DIR/cyccloner.conf" ]; then
     if [ -f "$CONFIG_TARGET" ]; then
         cp -n "$CONFIG_TARGET" "$CONFIG_TARGET.backup.$STAMP" 2>/dev/null || true
         echo "[INFO] Existing $CONFIG_TARGET kept in place"

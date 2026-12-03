@@ -11,3 +11,13 @@ images/
 *.sgdisk
 *.sfdisk
 mbr-backup.bin
+
+# Web GUI — sekrety i stan lokalny
+.env
+.env.*
+!.env.example
+data/
+.venv*/
+__pycache__/
+.pytest_cache/
+*.pyc

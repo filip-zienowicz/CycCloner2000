@@ -1,0 +1,1 @@
+{"blockdevices":[{"name":"sdb","path":"/dev/sdb","size":64000000000,"model":"USB bridge","serial":null,"wwn":null,"tran":"usb","type":"disk","rm":true,"hotplug":true,"mountpoints":[null],"fstype":null}]}

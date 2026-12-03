@@ -89,6 +89,10 @@ log_debug() {
 # UTILITY FUNCTIONS
 ################################################################################
 refresh_disk_list() {
+    # The web supervisor owns global hot-swap scans; retain per-target refresh_disk.
+    if [ "${CYC_SKIP_GLOBAL_REFRESH:-false}" = "true" ]; then
+        return 0
+    fi
     if [ "$AUTO_REFRESH_DISKS" != "true" ]; then
         log_debug "Disk auto-refresh disabled by config"
         return 0
@@ -634,9 +638,18 @@ clone_disk_to_files() {
     fi
 
     # Create backup directory
-    local backup_name="${source_disk}_$(date +%Y%m%d_%H%M%S)"
+    local backup_name="${2:-${source_disk}_$(date +%Y%m%d_%H%M%S)}"
+    if [[ ! "$backup_name" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || [[ "$backup_name" == *..* ]]; then
+        log_error "Invalid backup name (use letters, digits, underscore, dot or dash)"
+        return 1
+    fi
     local backup_path="$BACKUP_DIR/$backup_name"
-    mkdir -p "$backup_path"
+    if [ -n "${2:-}" ]; then
+        # An explicit name must never overwrite an existing image.
+        mkdir "$backup_path" || return 1
+    else
+        mkdir -p "$backup_path"
+    fi
 
     log_info "Backup directory: $backup_path"
 
@@ -1577,7 +1590,7 @@ CycCloner2000
 
 Usage:
   $0 menu
-  $0 clone <source-disk>
+  $0 clone <source-disk> [backup-name]
   $0 restore <backup-name-or-path> <target-disk>
   $0 restore-many <backup-name-or-path> <target-disk> [target-disk...]
   $0 list-disks
@@ -1590,6 +1603,7 @@ Examples:
 
 Environment:
   CYC_CONFIG=/path/to/conf         load an explicit config file
+  CYC_SKIP_GLOBAL_REFRESH=true    skip global scans (web supervisor)
   RANDOMIZE_GPT_GUIDS=true        randomize GPT disk/partition GUIDs after restore
   CREATE_EFI_NVRAM_ENTRY=true     create EFI NVRAM entry on this host
   GRUB_BOOTLOADER_ID=GRUB         UEFI GRUB bootloader id
@@ -1630,11 +1644,11 @@ main() {
             menu)
                 ;;
             clone)
-                if [ $# -ne 1 ]; then
+                if [ $# -lt 1 ] || [ $# -gt 2 ]; then
                     usage
                     return 1
                 fi
-                clone_disk_to_files "$1"
+                clone_disk_to_files "$1" "${2:-}"
                 return $?
                 ;;
             restore)
