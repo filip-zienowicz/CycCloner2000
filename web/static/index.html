@@ -33,6 +33,22 @@
       <div class="toolbar selection-toolbar"><button id="select-free" type="button" class="secondary">Zaznacz wszystkie wolne</button><button id="deselect" type="button" class="secondary">Odznacz</button><button id="rescan" type="button" class="secondary">⟳ Odśwież listę dysków</button><span id="selected-count" role="status">Zaznaczono: 0</span></div>
       <div class="table-scroll" tabindex="0" role="region" aria-label="Lista dysków — przewiń poziomo, aby zobaczyć wszystkie kolumny"><table class="disk-table"><thead><tr><th scope="col"><span class="sr-only">Wybór</span></th><th scope="col" aria-sort="ascending">Dysk ↑</th><th scope="col">Numer seryjny</th><th scope="col">Model</th><th scope="col">Rozmiar</th><th scope="col">SMART</th><th scope="col">Stan</th><th scope="col">Postęp</th><th scope="col">Akcje</th></tr></thead><tbody id="disks"></tbody></table></div>
     </section>
+    <section class="panel list-panel usb-panel" aria-labelledby="usb-title">
+      <h2 id="usb-title">Pendrive'y</h2>
+      <p class="muted">Przygotowanie usuwa wszystkie dane. Wybierz nośniki USB poniżej. Montowania na hoście wymagają wcześniejszego odmontowania.</p>
+      <form id="usb-form">
+        <div class="usb-fields">
+          <label>Paczka<select id="usb-package"><option value="">(pusta — tylko sformatuj)</option></select></label>
+          <label>System plików<select id="usb-filesystem"><option value="fat32">FAT32</option><option value="ntfs">NTFS</option><option value="exfat">exFAT</option></select></label>
+          <label>Etykieta / szablon<input id="usb-label" maxlength="256" placeholder="np. EGZAMIN-{n}"></label>
+          <label>Numer startowy<input id="usb-start" type="number" min="0" max="999999999" value="1" required></label>
+        </div>
+        <p id="usb-package-details" class="muted"></p>
+        <pre id="usb-preview" aria-live="polite"></pre>
+        <button id="usb-prepare" type="submit" disabled>Przygotuj (0)</button>
+      </form>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Pendrive'y USB"><table class="usb-table"><thead><tr><th>Wybór</th><th>Dysk</th><th>Numer seryjny</th><th>Model</th><th>Rozmiar</th><th>Obecna etykieta</th><th>Stan</th><th>Postęp</th><th>Akcje</th></tr></thead><tbody id="usb-disks"></tbody></table></div>
+    </section>
     <section class="panel list-panel" aria-labelledby="jobs-title"><div class="section-title"><h2 id="jobs-title">Zadania i historia</h2><button id="clear-jobs" class="secondary">Wyczyść zakończone</button></div><p id="queue-info" class="muted"></p><div class="table-scroll" tabindex="0" role="region" aria-label="Zadania i historia"><table class="job-table"><thead><tr><th scope="col">Czas</th><th scope="col">Rodzaj</th><th scope="col">Obraz</th><th scope="col">Dysk / SERIAL</th><th scope="col">Wynik</th><th scope="col">Czas trwania</th><th scope="col">Postęp</th><th scope="col">Log / akcje</th></tr></thead><tbody id="jobs"></tbody></table></div></section>
     <section class="panel list-panel" aria-labelledby="images-title"><h2 id="images-title">Obrazy</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Lista obrazów"><table class="image-table"><thead><tr><th scope="col">Nazwa</th><th scope="col">Data</th><th scope="col">OS</th><th scope="col">Boot</th><th scope="col">Rozmiar</th><th scope="col">Wymagana pojemność</th><th scope="col">Kompletność</th><th scope="col">Akcje</th></tr></thead><tbody id="images"></tbody></table></div></section>
     <details class="panel clone-panel">

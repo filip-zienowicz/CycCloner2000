@@ -55,7 +55,7 @@ table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: l
 th, td { padding: 15px 12px; border-bottom: 1px solid var(--separator); vertical-align: top; }
 th { background: #fafafa; color: var(--muted); font-size: .76rem; font-weight: 600; white-space: nowrap; }
 tbody:last-child tr:last-child > td { border-bottom: 0; }
-.disk-table { min-width: 1180px; }
+.disk-table, .usb-table { min-width: 1180px; }
 .job-table { min-width: 1060px; }
 .image-table { min-width: 850px; }
 .disk-table th:first-child, .disk-table td:first-child { width: 42px; }
@@ -120,7 +120,7 @@ dialog .toolbar { justify-content: flex-end; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 @media (min-width: 1600px) {
   :root { font-size: 17px; }
-  .disk-table { min-width: 1300px; }
+  .disk-table, .usb-table { min-width: 1300px; }
 }
 @media (max-width: 900px) {
   main { padding: 0 16px 28px; }
@@ -144,3 +144,7 @@ dialog .toolbar { justify-content: flex-end; }
 .clone-panel summary h2::before { content: "▸ "; color: #86868b; }
 .clone-panel[open] summary h2::before { content: "▾ "; }
 .clone-panel .clone-form { display: flex; flex-direction: column; align-items: flex-start; margin-top: 16px; max-width: 520px; }
+
+.usb-fields {display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem;}
+#usb-preview {white-space: pre-wrap; overflow-wrap: anywhere;}
+.usb-panel .table-scroll {margin-top: 1rem;}

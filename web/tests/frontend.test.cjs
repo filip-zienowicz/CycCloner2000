@@ -30,7 +30,7 @@ const disk = (name, extra = {}) => ({name, path: `/dev/${name}`, identity: `seri
 const job = (d, extra = {}) => ({id: `job-${d.name}`, identity: d.identity, disk: {...d}, kind: 'restore', image: 'linux', status: 'running', created: 1000, started: 1002, finished: null, stage: 'partycja', partition: 2, partitions: 3, percent: 62.5, errors: [], tail: [], error: '', ...extra});
 function fixture() {
   const disks = [disk('sdd'), disk('sdb', {selectable: false, blocked_reason: 'ZAJĘTY'}), disk('sda', {selectable: false, blocked_reason: 'SYSTEMOWY'}), disk('sdc'), disk('sde', {selectable: false, blocked_reason: 'ZAMONTOWANY'}), disk('sdf', {serial: '', identity: '', selectable: false, blocked_reason: 'Brak jednoznacznego SERIAL/WWN'}), disk('sdg')];
-  return {disks, jobs: [job(disks[1]), job(disks[3], {status: 'error', finished: 1050, error: 'Testowy błąd <script>alert(1)</script>', errors: ['[ERROR] Uszkodzona partycja'], tail: Array.from({length: 20}, (_, i) => `Linia ${i}`)}), job(disks[6], {status: 'success', finished: 1055, percent: 10})], images: [{name: 'linux', date: '2026-12-03', os: 'Linux', boot: 'UEFI', disk_bytes: 10e9, required_bytes: 250e9, restorable: true}, {name: 'niepelny', date: '', os: 'Windows', boot: 'BIOS', disk_bytes: 1e9, required_bytes: 500e9, restorable: false}], max_parallel: 2, now: 1060};
+  return {disks, usb_disks: [disk('sdy', {labels: ['STARY']}), disk('sdz', {labels: []})], packages: [{name: 'INF 02', size: 1234, files: 2, largest_file: 1000, error: ''}], jobs: [job(disks[1]), job(disks[3], {status: 'error', finished: 1050, error: 'Testowy błąd <script>alert(1)</script>', errors: ['[ERROR] Uszkodzona partycja'], tail: Array.from({length: 20}, (_, i) => `Linia ${i}`)}), job(disks[6], {status: 'success', finished: 1055, percent: 10})], images: [{name: 'linux', date: '2026-12-03', os: 'Linux', boot: 'UEFI', disk_bytes: 10e9, required_bytes: 250e9, restorable: true}, {name: 'niepelny', date: '', os: 'Windows', boot: 'BIOS', disk_bytes: 1e9, required_bytes: 500e9, restorable: false}], max_parallel: 2, now: 1060};
 }
 async function panel(t, options = {}) {
   const context = await browser.newContext({viewport: {width: 1366, height: 768}, ...options});
@@ -47,6 +47,11 @@ async function panel(t, options = {}) {
       await route.fulfill({status: authenticated ? 200 : 401, json: authenticated ? state : {detail: 'Zaloguj się'}}); return;
     }
     requests.push({path, method: request.method(), body: request.postDataJSON(), header: request.headers()['x-cyc-request']});
+    if (path === '/api/usb/preview') {
+      const body = request.postDataJSON();
+      const disks = body.disks.map((id, i) => ({disk: state.usb_disks.find(d => d.identity === id), label: body.label.replaceAll('{n}', String(body.start + i)).toUpperCase()}));
+      await route.fulfill({json: {disks, filesystem: body.filesystem}}); return;
+    }
     if (path.endsWith('/cancel')) {
       const current = state.jobs.find(j => path === `/api/jobs/${j.id}/cancel`);
       Object.assign(current, {status: 'error', finished: state.now, error: 'Anulowano przez operatora'});
@@ -189,4 +194,47 @@ test('utrata połączenia blokuje wybór, a udany polling ponownie go włącza',
   assert.equal(await page.locator('#select-free').isDisabled(), false);
   assert.equal(await page.locator('#restore-button').isDisabled(), false);
   assert.equal(await page.locator('[data-disk="sdd"] input').isChecked(), true);
+});
+
+test('pendrive’y: podgląd etykiet według zaznaczenia, paczka, TAK i oddzielny wybór celów', async t => {
+  const {page, state, requests, errors, tick} = await panel(t);
+  assert.equal(await page.locator('#usb-disks [data-usb]').count(), 2);
+  assert.equal(await page.locator('#usb-disks [data-usb="sda"]').count(), 0);
+  assert.match(await page.locator('[data-usb="sdy"]').textContent(), /STARY/);
+  await page.locator('#usb-package').selectOption('INF 02');
+  await page.locator('#usb-label').fill('egzamin-{n}');
+  await page.locator('#usb-start').fill('9');
+  await page.locator('[data-usb="sdz"] input').check();
+  await page.locator('[data-usb="sdy"] input').check();
+  assert.match(await page.locator('#usb-preview').textContent(), /sdz.*EGZAMIN-9\nsdy|sdz.*EGZAMIN-9\n2\. sdy.*EGZAMIN-10/);
+  assert.match(await page.locator('#usb-package-details').textContent(), /pliki: 2.*największy plik: 1.?000 B/);
+  state.usb_disks.reverse(); await tick();
+  assert.equal(await page.locator('[data-usb="sdz"] input').isChecked(), true);
+  assert.equal(await page.locator('#selected-count').textContent(), 'Zaznaczono: 0');
+  await page.locator('#usb-prepare').click();
+  await page.locator('#confirm-dialog').waitFor({state: 'visible'});
+  assert.match(await page.locator('#confirm-list').textContent(), /SER-sdz.*EGZAMIN-9\nsdy.*SER-sdy.*EGZAMIN-10/);
+  assert.equal(requests.filter(r => r.path === '/api/usb/prepare').length, 0);
+  await page.locator('#confirm-cancel').click();
+  await page.locator('#usb-prepare').click(); await confirm(page);
+  await page.waitForFunction(() => document.querySelector('#usb-prepare').textContent === 'Przygotuj (0)');
+  const sent = requests.find(r => r.path === '/api/usb/prepare');
+  assert.deepEqual(sent, {path: '/api/usb/prepare', method: 'POST', header: '1', body: {package: 'INF 02', filesystem: 'fat32', label: 'egzamin-{n}', start: 9, disks: ['serial:SER-sdz', 'serial:SER-sdy'], confirmation: 'TAK'}});
+  assert.deepEqual(errors, []);
+});
+
+test('pendrive’y: utrata łączności blokuje przygotowanie, hot swap usuwa zaznaczenie', async t => {
+  const {page, state, setUnavailable, tick} = await panel(t);
+  await page.locator('[data-usb="sdz"] input').check();
+  setUnavailable(true);
+  await page.clock.fastForward(2000);
+  await page.waitForFunction(() => document.querySelector('#connection').textContent === 'BRAK POŁĄCZENIA');
+  assert.equal(await page.locator('#usb-prepare').isDisabled(), true);
+  assert.equal(await page.locator('[data-usb="sdz"] input').isDisabled(), true);
+  setUnavailable(false); await tick();
+  assert.equal(await page.locator('#usb-prepare').isDisabled(), false);
+  state.usb_disks = state.usb_disks.map(d => d.name === 'sdz' ? disk('sdz', {identity: 'serial:NEW', serial: 'NEW'}) : d);
+  await tick();
+  assert.equal(await page.locator('[data-usb="sdz"] input').isChecked(), false);
+  assert.equal(await page.locator('#usb-prepare').isDisabled(), true);
 });

@@ -210,6 +210,52 @@ limit logowania: 5 prób/minutę/IP. Nie ma domyślnego hasła.
   Odczyt co 2 s (dłużej przy obciążeniu) zostawia okno detekcji:
   **nie wyjmuj aktywnych dysków**, hot-swap wykonuj po zakończeniu zadania.
 
+### Pendrive'y
+
+Paczki umieszczaj ręcznie w `/opt/cyccloner/images/usb-paczki/<nazwa>/`
+(wewnątrz kontenera: `/images/usb-paczki/<nazwa>/`; przy innym `IMAGES_DIR`
+użyj tego magazynu). Przykład, osobno dla `cycek-1` i `cycek-2`:
+
+```sh
+rsync -r ./INF02/ operator@cycek-1:/opt/cyccloner/images/usb-paczki/INF02/
+```
+
+W sekcji **Pendrive'y** wybierz paczkę lub „(pusta — tylko sformatuj)”,
+FAT32 (domyślnie), NTFS albo exFAT, zaznacz nośniki i kliknij **Przygotuj**.
+Lista paczek podaje rozmiar, liczbę plików i największy plik. Puste katalogi
+są kopiowane; dowiązania i pliki specjalne są odrzucane. Nie zmieniaj paczki
+podczas zadań. Etykieta `EGZAMIN-{n}` daje kolejne numery od pola „Numer startowy”
+(domyślnie 1), według kolejności zaznaczania. Podgląd i potwierdzenie `TAK`
+pokazują docelowe etykiety, SERIAL i listę dysków do wyczyszczenia.
+
+FAT32: etykieta maks. 11 znaków ASCII, automatycznie wielkie litery;
+NTFS: 32, exFAT: 15 jednostek UTF-16, bez znaków niedozwolonych.
+FAT32 odrzuca pliki od 4 GiB. Walidacja pojemności zostawia zapas na metadane
+systemu plików (co najmniej 32 MiB lub 2% nośnika); min. nośnik 64 MiB,
+maksimum według zakresu MBR. SATA/NVMe i chronione dyski systemu/magazynu
+nie trafiają na listę USB. Wymagany jest jednoznaczny SERIAL/WWN.
+Montowania w kontenerze zostają odmontowane; montowania hosta trzeba odmontować
+na hoście. Aktywne LVM/RAID/crypt blokują przygotowanie.
+
+Każdy nośnik ma osobne zadanie, postęp, log i wynik OK/BŁĄD z SERIAL w historii
+`jobs.json`; wspólny limit `CYC_MAX_PARALLEL` obejmuje też klonowanie/restore.
+Błędy korzystają z istniejącego raportowania GlitchTip. Operacja usuwa sygnatury,
+zeruje pierwsze i ostatnie 16 MiB, tworzy MBR z jedną partycją i formatuje ją.
+To nie jest pełne, bezpieczne wymazanie danych całego nośnika. Po kopiowaniu
+wykonuje `sync`, ponowne montowanie do odczytu, porównanie list plików/katalogów
+i SHA-256, następnie odmontowanie. Nie wyjmuj nośników przed końcem zadania.
+
+Próba ręczna na stacji z nowo zbudowanym obrazem:
+
+1. Wgraj małą paczkę z plikiem, podkatalogiem i pustym katalogiem; podłącz dwa
+   przeznaczone do wyczyszczenia pendrive'y. Sprawdź modele, SERIAL i etykiety.
+2. Zaznacz je w odwrotnej kolejności listy, ustaw `EGZAMIN-{n}` od 9 i FAT32.
+   Sprawdź podgląd `EGZAMIN-9`/`EGZAMIN-10`, listę potwierdzenia i wpisz `TAK`.
+3. Poczekaj na dwa wyniki OK, sprawdź logi weryfikacji, odłącz i podłącz nośniki
+   ponownie; sprawdź etykiety, zawartość i pusty katalog na innym komputerze.
+4. Powtórz dla NTFS, exFAT oraz opcji pustej. Sprawdź odmowę FAT32 dla pliku
+   ≥4 GiB, za długiej etykiety i paczki większej niż wybrany nośnik.
+
 ### Ochrona dysków i bezpieczeństwo
 
 Wystawiaj panel wyłącznie w zaufanym LAN-ie. **`privileged: true` i dostęp do

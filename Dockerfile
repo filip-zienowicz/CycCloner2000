@@ -5,7 +5,7 @@ ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 BACKUP_DIR=/images
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates bash coreutils grep sed gawk findutils procps \
     partclone pigz gdisk parted util-linux mount fdisk \
-    ntfs-3g dosfstools e2fsprogs xfsprogs btrfs-progs \
+    ntfs-3g dosfstools exfatprogs rsync e2fsprogs xfsprogs btrfs-progs \
     grub2-common grub-efi-amd64-bin grub-pc-bin efibootmgr os-prober \
     smartmontools udev python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*

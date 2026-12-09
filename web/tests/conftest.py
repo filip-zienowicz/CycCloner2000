@@ -50,6 +50,7 @@ def make_image(cfg, name="good", required=1000):
 def cfg(tmp_path, monkeypatch):
     monkeypatch.setenv("CYC_CLONER_BIN", str(Path(__file__).parent / "fake_cloner.py"))
     settings = Settings(user="operator", password="tajne-ą", secret="test-secret", data=tmp_path / "data", images=tmp_path / "images", parallel=1)
+    settings.usb_engine = str(Path(__file__).parent / "fake_usb.py")
     settings.images.mkdir()
     return settings
 

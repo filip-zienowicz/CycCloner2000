@@ -246,3 +246,21 @@ def test_process_reader_failure_is_reported(cfg, inv, reporting):
     reporter.pending.join()
     assert len(events) == 1 and events[0]['extra']['exit_code'] == -9
     assert events[0]['extra']['error'] == 'fixture output failed'
+
+
+def test_failed_usb_uses_existing_glitchtip_reporting(cfg, inv, reporting):
+    from web.tests.test_usb import make_package, body
+    reporter, events = reporting
+    make_package(cfg, 'fail')
+    with TestClient(create_app(cfg, inv, reporter)) as client:
+        client.headers['X-CYC-Request'] = '1'
+        client.post('/api/login', json={'username': cfg.user, 'password': cfg.password})
+        response = client.post('/api/usb/prepare', json={**body(), 'package': 'fail', 'confirmation': 'TAK'})
+        assert response.status_code == 201
+        wait_for(client, lambda s: s['jobs'][0]['status'] == 'error')
+        reporter.pending.join()
+    assert len(events) == 1
+    assert events[0]['tags']['kind'] == 'usb'
+    assert events[0]['tags']['disk_serial'] == 'USB-002'
+    assert events[0]['extra']['image'] == 'fail'
+    assert 'Testowy błąd USB' in events[0]['extra']['log_tail']

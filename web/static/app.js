@@ -4,6 +4,8 @@ const active = job => ['queued', 'running', 'cancelling'].includes(job.status);
 const labels = {queued: 'W kolejce', running: 'W trakcie', cancelling: 'Anulowanie', success: 'OK', error: 'BŁĄD'};
 let state = {disks: [], jobs: [], images: []};
 let selected = new Set(), loggedIn = false, polling = false, dataCurrent = true;
+let usbSelected = new Set(), usbSubmitting = false;
+const jobKind = job => ({clone: 'Kopia', restore: 'Wgranie', usb: 'Pendrive'}[job.kind] || job.kind);
 const size = n => !n ? '—' : `${(n / 1e9).toLocaleString('pl-PL', {maximumFractionDigits: 1})} GB`;
 const duration = j => {
   const seconds = Math.max(0, Math.floor((j.finished || state.now) - (j.started || j.created)));
@@ -21,7 +23,7 @@ async function api(url, method = 'GET', body) {
   if (!response.ok) throw new Error(typeof value.detail === 'string' ? value.detail : 'Nieprawidłowe dane formularza');
   return value;
 }
-function showLogin() {loggedIn = false; selected.clear(); $('dashboard').hidden = true; $('login-view').hidden = false;}
+function showLogin() {loggedIn = false; selected.clear(); usbSelected.clear(); $('dashboard').hidden = true; $('login-view').hidden = false;}
 function showDashboard() {loggedIn = true; $('dashboard').hidden = false; $('login-view').hidden = true;}
 function confirmAction(title, description, lines = '') {
   return new Promise(resolve => {
@@ -42,7 +44,7 @@ function setLog(link, job) {link.href = `/api/jobs/${encodeURIComponent(job.id)}
 function jobTone(job) {return active(job) ? 'info' : job.status === 'success' ? 'success' : 'error';}
 function progressView(parent) {
   const image = node('p', '', 'progress-job'), bar = node('progress');
-  bar.max = 100; bar.setAttribute('aria-label', 'Postęp partycji');
+  bar.max = 100; bar.setAttribute('aria-label', 'Postęp zadania');
   const label = node('p', '', 'progress-label'), stage = node('p', '', 'progress-stage');
   const empty = node('span', '—', 'muted');
   parent.append(image, bar, label, stage, empty);
@@ -53,11 +55,11 @@ function updateProgress(view, job) {
   view.empty.hidden = Boolean(job);
   if (!job) return;
   const percent = job.status === 'success' ? 100 : Math.min(100, Math.max(0, Number(job.percent) || 0));
-  text(view.image, `${job.kind === 'clone' ? 'Kopia' : 'Wgranie'} · ${job.image}`);
+  text(view.image, `${jobKind(job)} · ${job.image}${job.kind === 'usb' ? ` · ${job.filesystem} · ${job.label || '(bez etykiety)'}` : ''}`);
   view.bar.value = percent; view.bar.className = job.status;
   const partition = job.partition ? `partycja ${job.partition}/${job.partitions || '?'}, ` : '';
   text(view.label, `${partition}${percent.toFixed(1)}%`);
-  text(view.stage, `${job.stage || labels[job.status]} · ${duration(job)}${job.bytes_copied ? ` · dd: ${size(job.bytes_copied)}` : ''}`);
+  text(view.stage, `${job.stage || labels[job.status]} · ${duration(job)}${job.bytes_copied ? ` · ${job.kind === 'usb' ? 'skopiowano' : 'dd'}: ${size(job.bytes_copied)}` : ''}`);
 }
 function errorView(columns) {
   const row = node('tr', undefined, 'error-row'), cell = node('td'); cell.colSpan = columns; row.hidden = true;
@@ -193,6 +195,56 @@ function imageDetails() {
   const image = state.images.find(i => i.name === $('image').value);
   text($('image-details'), image ? `${image.os} / ${image.boot} · wymagany dysk ≥ ${size(image.required_bytes)}. Zaznacz cele poniżej.` : 'Zaznacz dyski docelowe na liście poniżej.');
 }
+function usbBody() {
+  return {package: $('usb-package').value || null, filesystem: $('usb-filesystem').value,
+    label: $('usb-label').value, start: Number($('usb-start').value), disks: [...usbSelected]};
+}
+function updateUsbSelection() {
+  text($('usb-prepare'), `Przygotuj (${usbSelected.size})`);
+  $('usb-prepare').disabled = !usbSelected.size || !dataCurrent || usbSubmitting;
+  const body = usbBody();
+  text($('usb-preview'), [...usbSelected].map((id, i) => {
+    const disk = (state.usb_disks || []).find(d => d.identity === id);
+    let label = body.label.replaceAll('{n}', String(body.start + i)).trim();
+    if (body.filesystem === 'fat32') label = label.toUpperCase();
+    return `${i + 1}. ${disk?.name} · SERIAL: ${disk?.serial || 'BRAK'} → ${label || '(bez etykiety)'}`;
+  }).join('\n'));
+  const pack = (state.packages || []).find(p => p.name === body.package);
+  text($('usb-package-details'), pack ? `${pack.name} · ${pack.size.toLocaleString('pl-PL')} B · pliki: ${pack.files} · największy plik: ${pack.largest_file.toLocaleString('pl-PL')} B${pack.error ? ` · BŁĄD: ${pack.error}` : ''}` : '(pusta — tylko sformatuj)');
+}
+function createUsbDisk() {
+  const row = node('tr'), cells = Array.from({length: 9}, () => node('td')); row.append(...cells);
+  const checkbox = node('input', undefined, 'disk-select'); checkbox.type = 'checkbox'; cells[0].append(checkbox);
+  cells[1].className = 'disk-name'; cells[2].className = 'serial';
+  const status = node('span', '', 'badge'); cells[6].append(status);
+  const progress = progressView(cells[7]), actions = actionView(cells[8]), error = errorView(9);
+  const view = {row, cells, checkbox, status, progress, actions, error, rows: [row, error.row], disk: null};
+  checkbox.onchange = () => {
+    if (checkbox.checked) usbSelected.add(view.disk.identity); else usbSelected.delete(view.disk.identity);
+    updateUsbSelection();
+  };
+  return view;
+}
+function updateUsbDisk(view, disk) {
+  view.disk = disk; view.row.dataset.usb = disk.name;
+  const job = state.jobs.filter(j => j.kind === 'usb' && j.identity === disk.identity)
+    .sort((a, b) => Number(active(b)) - Number(active(a)) || b.created - a.created)[0];
+  view.checkbox.checked = usbSelected.has(disk.identity);
+  view.checkbox.disabled = !disk.selectable || !dataCurrent || usbSubmitting;
+  view.checkbox.setAttribute('aria-label', `Wybierz pendrive ${disk.name}, SERIAL: ${disk.serial || 'BRAK'}`);
+  [disk.name, disk.serial || 'BRAK', disk.model || '—', size(disk.size), (disk.labels || []).join(', ') || '—']
+    .forEach((value, i) => text(view.cells[i + 1], value));
+  badge(view.status, disk.blocked_reason || (job ? labels[job.status] : 'Wolny'), job ? jobTone(job) : 'neutral');
+  updateProgress(view.progress, job); updateActions(view.actions, job); updateError(view.error, job);
+}
+function renderUsb() {
+  const disks = [...(state.usb_disks || [])].sort((a, b) => a.name.localeCompare(b.name, 'en', {numeric: true}));
+  const available = new Set(disks.filter(d => d.selectable).map(d => d.identity));
+  usbSelected = new Set([...usbSelected].filter(id => available.has(id)));
+  reconcile('usb-disks', disks, d => `${d.identity}\0${d.path}`, createUsbDisk, updateUsbDisk, 9, 'Nie wykryto dostępnych pendrive’ów USB.');
+  setOptions($('usb-package'), (state.packages || []).filter(p => !p.error).map(p => [p.name, `${p.name} · ${p.size} B · pliki: ${p.files} · max: ${p.largest_file} B`]), '(pusta — tylko sformatuj)');
+  updateUsbSelection();
+}
 function createJob() {
   const row = node('tr'), cells = Array.from({length: 8}, () => node('td')); row.append(...cells);
   cells[0].className = 'time-cell'; cells[2].className = 'image-name'; cells[3].className = 'job-disk'; cells[5].className = 'duration-cell'; cells[6].className = 'progress-cell';
@@ -204,7 +256,7 @@ function createJob() {
 function updateJob(view, job) {
   view.row.className = `job-row ${job.status}`;
   text(view.cells[0], new Date(job.created * 1000).toLocaleString('pl-PL'));
-  text(view.cells[1], job.kind === 'clone' ? 'Kopia' : 'Wgranie'); text(view.cells[2], job.image);
+  text(view.cells[1], jobKind(job)); text(view.cells[2], job.image);
   text(view.name, job.disk.name); text(view.serial, job.disk.serial || 'BRAK SERIAL'); view.cells[3].title = diskText(job.disk);
   badge(view.status, labels[job.status] || job.status, jobTone(job));
   text(view.exit, `Kod: ${job.exit_code ?? '—'}`); text(view.cells[5], duration(job));
@@ -219,7 +271,7 @@ function createImage() {
 function updateImage(view, image) {
   [image.name, image.date || '—', image.os || '—', image.boot || '—', size(image.disk_bytes), size(image.required_bytes)].forEach((value, i) => text(view.cells[i], value));
   badge(view.status, image.restorable ? 'Kompletny' : 'Niekompletny', image.restorable ? 'success' : 'warning');
-  view.remove.disabled = state.jobs.some(j => j.image === image.name && active(j));
+  view.remove.disabled = state.jobs.some(j => j.kind !== 'usb' && j.image === image.name && active(j));
   view.remove.setAttribute('aria-label', `Usuń obraz ${image.name}`);
   view.remove.onclick = () => handle(async () => {
     if (await confirmAction('Usunąć obraz?', 'Cała kopia zostanie trwale usunięta.', image.name)) {
@@ -233,7 +285,7 @@ function render() {
   const scrolls = [...document.querySelectorAll('.table-scroll, .error-panel pre')].map(element => [element, element.scrollLeft, element.scrollTop]);
   const available = new Set(state.disks.filter(d => d.selectable).map(d => d.identity));
   selected = new Set([...selected].filter(id => available.has(id)));
-  renderDisks(); updateSelection();
+  renderDisks(); updateSelection(); renderUsb();
   setOptions($('source'), sortedDisks().filter(d => d.selectable).map(d => [d.identity, diskText(d)]), 'Wybierz dysk źródłowy');
   setOptions($('image'), state.images.filter(i => i.restorable && !state.jobs.some(j => active(j) && j.kind === 'clone' && j.image === i.name)).map(i => [i.name, `${i.name} (${i.os}, ${size(i.required_bytes)})`]), 'Wybierz obraz');
   imageDetails();
@@ -247,7 +299,7 @@ function render() {
 async function refresh() {
   state = await api('/api/state'); dataCurrent = true; showDashboard(); render();
   $('connection').textContent = `Połączono · ${new Date().toLocaleTimeString('pl-PL')}`;
-  notice([state.inventory_error, state.images_error].filter(Boolean).join('\n'));
+  notice([state.inventory_error, state.images_error, state.packages_error].filter(Boolean).join('\n'));
 }
 async function handle(work) {
   try {await work(); if (loggedIn) await refresh();} catch (error) {notice(error.message);}
@@ -276,11 +328,24 @@ $('rescan').onclick = () => handle(async () => {
   try {await api('/api/disks/rescan', 'POST', {});} finally {button.disabled = false; button.textContent = '⟳ Odśwież listę dysków';}
 });
 $('image').onchange = imageDetails;
+for (const id of ['usb-package', 'usb-filesystem', 'usb-label', 'usb-start']) $(id).oninput = updateUsbSelection;
+$('usb-form').onsubmit = event => {event.preventDefault(); handle(async () => {
+  if (!dataCurrent || usbSubmitting || !usbSelected.size) return;
+  usbSubmitting = true; renderUsb();
+  try {
+    const body = usbBody();
+    const plan = await api('/api/usb/preview', 'POST', body);
+    const lines = plan.disks.map(item => `${diskText(item.disk)} → etykieta: ${item.label || '(bez etykiety)'}`).join('\n');
+    if (await confirmAction('Przygotować pendrive’y?', `Paczka: ${body.package || '(pusta — tylko sformatuj)'}, ${body.filesystem}. Wszystkie dane na poniższych dyskach zostaną zniszczone.`, lines)) {
+      await api('/api/usb/prepare', 'POST', {...body, confirmation: 'TAK'}); usbSelected.clear();
+    }
+  } finally {usbSubmitting = false; renderUsb();}
+});};
 $('clear-jobs').onclick = () => handle(async () => {if (await confirmAction('Wyczyścić zakończone zadania?', 'Historia i logi zakończonych zadań zostaną usunięte.')) await api('/api/jobs/clear', 'POST', {});});
 async function poll() {
   if (polling) return;
   polling = true;
-  try {if (loggedIn) await refresh();} catch (error) {dataCurrent = false; renderDisks(); updateSelection(); $('connection').textContent = 'BRAK POŁĄCZENIA'; notice(`Nie można odświeżyć stanu: ${error.message}. Dane na ekranie mogą być nieaktualne.`); for (const button of [$('restore-button'), $('select-free')]) button.disabled = true;} finally {polling = false;}
+  try {if (loggedIn) await refresh();} catch (error) {dataCurrent = false; renderDisks(); updateSelection(); renderUsb(); $('connection').textContent = 'BRAK POŁĄCZENIA'; notice(`Nie można odświeżyć stanu: ${error.message}. Dane na ekranie mogą być nieaktualne.`); for (const button of [$('restore-button'), $('select-free')]) button.disabled = true;} finally {polling = false;}
 }
 // Check existing cookie once; later poll only while logged in.
 refresh().catch(() => showLogin());

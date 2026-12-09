@@ -17,6 +17,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import uuid
 from collections import defaultdict, deque
@@ -29,13 +30,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from web.reporting import Reporter
+from web.usb import is_usb, list_packages, package_metadata, validate_capacity, volume_label
 
 LOG = logging.getLogger("cyc.web")
 ACTIVE = {"queued", "running", "cancelling"}
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\Z")
 LSBLK = ["lsblk", "-J", "-b", "-o",
-         "NAME,PATH,SIZE,MODEL,SERIAL,WWN,TRAN,TYPE,RM,HOTPLUG,MOUNTPOINTS,FSTYPE"]
+         "NAME,PATH,SIZE,MODEL,SERIAL,WWN,TRAN,TYPE,RM,HOTPLUG,MOUNTPOINTS,FSTYPE,LABEL,LOG-SEC"]
 
 
 def valid_name(name):
@@ -56,6 +58,7 @@ class Settings:
     data: Path = field(default_factory=lambda: Path(os.getenv("CYC_DATA_DIR", "/data")))
     images: Path = field(default_factory=lambda: Path(os.getenv("BACKUP_DIR", "/images")))
     engine: str = field(default_factory=lambda: os.getenv("CYC_CLONER_BIN", "/opt/cyccloner/cyc-cloner.sh"))
+    usb_engine: str = field(default_factory=lambda: os.getenv("CYC_USB_BIN", ""))
     parallel: int = field(default_factory=lambda: max(1, int(os.getenv("CYC_MAX_PARALLEL", "8"))))
     protected_disks: set = field(default_factory=lambda: split_env(os.getenv("CYC_PROTECTED_DISKS", "")))
     protected_serials: set = field(default_factory=lambda: split_env(os.getenv("CYC_PROTECTED_SERIALS", "")))
@@ -87,6 +90,10 @@ def parse_lsblk(payload, serial_lookup=lambda path: ""):
             disk[key] = str(disk[key] or "").strip()
         disk["serial"] = disk["serial"] or serial_lookup(disk["path"])
         disk["size"] = int(node.get("size") or 0)
+        disk["sector_size"] = int(node.get("log-sec") or 512)
+        disk["labels"] = [str(n["label"]) for n in walk(node) if n.get("label")]
+        disk["usb"] = is_usb(disk)
+        disk["complex_topology"] = any(n.get("type") not in {"disk", "part"} for n in walk(node))
         disk["identity"] = ("wwn:" + disk["wwn"] if disk["wwn"] else
                             "serial:" + disk["serial"] if disk["serial"] else "")
         disk["partitions"] = [{"path": n.get("path") or "/dev/" + n["name"],
@@ -188,6 +195,7 @@ class Inventory:
                              disk["serial"] in self.cfg.protected_serials or
                              disk["wwn"] in self.cfg.protected_serials)
             disk["mounted"] |= disk["name"] in mounted
+            disk["host_mounted"] = disk["name"] in mounted
             disk["smart"] = self.smart_cache.get(disk["identity"], (0, "—"))[1]
         return disks, root_found or manual_match
 
@@ -272,6 +280,14 @@ class Inventory:
 
 def progress(line, job):
     line = ANSI.sub("", line)
+    match = re.match(r"\[USB\] (\d+) (.+)", line)
+    if match:
+        job.update(percent=min(100, int(match[1])), stage=match[2])
+    if job.get("kind") == "usb":
+        match = re.match(r"\s*([\d,]+)\s+(\d+)%\s", line)
+        if match:
+            job.update(bytes_copied=int(match[1].replace(",", "")),
+                       percent=25 + .45 * min(100, int(match[2])), stage="kopiowanie paczki")
     match = re.search(r"Restoring partition (\d+)/(\d+).*?(/dev/\S+)", line)
     if match:
         job.update(partition=int(match[1]), partitions=int(match[2]), partition_path=match[3].rstrip("."), partition_bytes=0, bytes_copied=0, percent=0, stage="partycja")
@@ -343,7 +359,7 @@ class Manager:
         return {job["identity"] for job in self.jobs.values() if job["status"] in ACTIVE}
 
     def image_busy(self, name):
-        return any(j["image"] == name and j["status"] in ACTIVE for j in self.jobs.values())
+        return any(j["kind"] != "usb" and j["image"] == name and j["status"] in ACTIVE for j in self.jobs.values())
 
     def disk(self, identity):
         matches = [d for d in self.inventory.disks if d["identity"] == identity]
@@ -351,15 +367,55 @@ class Manager:
             raise HTTPException(409, "Dysk zniknął lub nie ma jednoznacznego SERIAL/WWN")
         return matches[0]
 
-    def validate_disk(self, disk, own_id=None):
+    def validate_disk(self, disk, own_id=None, allow_mounted=False):
         if not self.inventory.protection_ok:
             raise HTTPException(409, self.inventory.error or "Nie ustalono dysku systemowego")
         if disk["protected"]:
             raise HTTPException(409, "Dysk SYSTEMOWY jest chroniony")
-        if disk["mounted"]:
+        if disk["mounted"] and not allow_mounted:
             raise HTTPException(409, "Dysk ma zamontowane partycje (także na hoście)")
         if any(j["identity"] == disk["identity"] and j["status"] in ACTIVE and j["id"] != own_id for j in self.jobs.values()):
             raise HTTPException(409, "Dysk zajęty przez zadanie")
+
+    def validate_usb_disk(self, disk, own_id=None):
+        self.validate_disk(disk, own_id, allow_mounted=True)
+        if not is_usb(disk):
+            raise HTTPException(409, "Wybierz wyłącznie pendrive USB; SATA/NVMe są niedozwolone")
+        if disk.get("host_mounted"):
+            raise HTTPException(409, "Najpierw odmontuj pendrive na hoście")
+        if disk.get("complex_topology"):
+            raise HTTPException(409, "Pendrive zawiera urządzenia LVM/RAID/crypt")
+
+    async def usb_plan(self, body, reserve=False):
+        async with self.lock:
+            await self.inventory.refresh()
+            if len(set(body.disks)) != len(body.disks):
+                raise HTTPException(422, "Wybierz różne dyski")
+            meta = await asyncio.to_thread(package_metadata, self.cfg.images, body.package)
+            plan = []
+            for index, identity in enumerate(body.disks):
+                disk = self.disk(identity)
+                self.validate_usb_disk(disk)
+                label = volume_label(body.label, body.start + index, body.filesystem)
+                validate_capacity(meta, disk, body.filesystem)
+                plan.append(dict(disk=dict(disk), label=label, number=body.start + index))
+            if not reserve:
+                return dict(package=meta, filesystem=body.filesystem, disks=plan)
+            created = []
+            for item in plan:
+                disk = item["disk"]
+                job = dict(id=uuid.uuid4().hex, kind="usb", image=body.package or "(pusta)",
+                           package=body.package, filesystem=body.filesystem, label=item["label"],
+                           number=item["number"], identity=disk["identity"], disk=disk,
+                           status="queued", created=time.time(), started=None, finished=None,
+                           exit_code=None, percent=0, stage="kolejka", partition=0, partitions=1,
+                           tail=[], errors=[], error="")
+                self.jobs[job["id"]] = job
+                self.append(job, f"usb {job['image']} -> {disk['name']} SERIAL={disk['serial']} FS={body.filesystem} LABEL={job['label']}")
+                created.append(job)
+            self.save()
+            self.wake.set()
+            return created
 
     async def submit(self, kind, image, identities):
         async with self.lock:
@@ -482,7 +538,12 @@ class Manager:
                             continue
                         if not self.same_disk(job["disk"], disk):
                             continue
-                        self.validate_disk(disk, job["id"])
+                        if job["kind"] == "usb":
+                            self.validate_usb_disk(disk, job["id"])
+                            meta = await asyncio.to_thread(package_metadata, self.cfg.images, job["package"])
+                            validate_capacity(meta, disk, job["filesystem"])
+                        else:
+                            self.validate_disk(disk, job["id"])
                         if job["kind"] == "restore":
                             meta = image_metadata(self.cfg.images, job["image"])
                             if not meta["restorable"] or disk["size"] < meta["required_bytes"]:
@@ -494,7 +555,19 @@ class Manager:
                         env = dict(os.environ, BACKUP_DIR=str(self.cfg.images), LOG_FILE="/dev/stderr",
                                    CYC_CONFIG="/dev/null", AUTO_REFRESH_DISKS="true", CYC_SKIP_GLOBAL_REFRESH="true", PYTHONUNBUFFERED="1",
                                    LC_ALL="C", PIGZ="-p " + str(max(1, int(os.getenv("CYC_PIGZ_THREADS", "2")))))
-                        proc = await asyncio.create_subprocess_exec(self.cfg.engine, *args, env=env,
+                        executable = [self.cfg.engine, *args]
+                        if job["kind"] == "usb":
+                            env["LC_ALL"] = "C.UTF-8"
+                            # The parent reports one final result, including worker failures.
+                            env["SENTRY_DSN"] = ""
+                            payload = dict(job=job, images=str(self.cfg.images), data=str(self.cfg.data),
+                                           protected_disks=list(self.cfg.protected_disks),
+                                           protected_serials=list(self.cfg.protected_serials),
+                                           host_mountinfo=str(self.cfg.host_mountinfo))
+                            executable = ([self.cfg.usb_engine] if self.cfg.usb_engine else
+                                          [sys.executable, "-m", "web.usb"])
+                            executable.append(json.dumps(payload))
+                        proc = await asyncio.create_subprocess_exec(*executable, env=env,
                                                                    stdout=asyncio.subprocess.PIPE,
                                                                    stderr=asyncio.subprocess.STDOUT,
                                                                    start_new_session=True)
@@ -554,6 +627,20 @@ class Manager:
         finally:
             # Kill lingering descendants before releasing the disk reservation.
             self.signal_group(job["id"], signal.SIGKILL)
+            if job["kind"] == "usb":
+                outcome = job["status"]
+                # Keep the shared disk reservation until cleanup has completed.
+                job["status"] = "cancelling"
+                mountpoint = self.cfg.data / "usb-mounts" / job["id"]
+                try:
+                    if os.path.ismount(mountpoint):
+                        await asyncio.to_thread(command, ["umount", "--", str(mountpoint)], 30)
+                    if mountpoint.exists():
+                        mountpoint.rmdir()
+                    job["status"] = "error" if job["error"] else outcome
+                except Exception as exc:
+                    job.update(status="error", error="Błąd odmontowania: " + str(exc))
+                    self.append(job, "[ERROR] " + job["error"])
             self.processes.pop(job["id"], None)
             self.reporter.job(job)
             self.save()
@@ -570,6 +657,8 @@ class Manager:
 
 def image_metadata(root, name):
     valid_name(name)
+    if name == "usb-paczki":
+        raise HTTPException(422, "usb-paczki jest magazynem paczek, nie obrazem dysku")
     path = root / name
     if path.is_symlink() or not path.is_dir() or path.resolve().parent != root.resolve():
         raise HTTPException(404, "Nie znaleziono obrazu")
@@ -634,6 +723,8 @@ def image_metadata(root, name):
 def list_images(root):
     result = []
     for path in sorted(root.iterdir()):
+        if path.name == "usb-paczki":
+            continue
         if not path.is_dir() or path.is_symlink() or not NAME.fullmatch(path.name) or ".." in path.name:
             continue
         meta = image_metadata(root, path.name)
@@ -668,6 +759,18 @@ class Confirm(BaseModel):
     confirmation: str
 
 
+class USBPlan(BaseModel):
+    package: str | None = Field(default=None, max_length=255)
+    filesystem: str = Field(default="fat32", max_length=16)
+    disks: list[str] = Field(min_length=1, max_length=128)
+    label: str = Field(default="", max_length=256)
+    start: int = Field(default=1, ge=0, le=999999999)
+
+
+class USBPrepare(USBPlan):
+    confirmation: str
+
+
 def require_confirm(body):
     if body.confirmation != "TAK":
         raise HTTPException(422, "Wpisz TAK, aby potwierdzić")
@@ -680,6 +783,7 @@ def create_app(cfg=None, inventory=None, reporter=None):
     attempts = defaultdict(deque)
     secret = cfg.secret.encode()
     image_cache = {"items": [], "error": "", "updated": 0}
+    package_cache = {"items": [], "error": ""}
 
     async def images_loop():
         while True:
@@ -687,6 +791,10 @@ def create_app(cfg=None, inventory=None, reporter=None):
                 image_cache.update(items=await asyncio.to_thread(list_images, cfg.images), error="", updated=time.time())
             except Exception as exc:
                 image_cache["error"] = "Błąd odczytu obrazów: " + str(exc)
+            try:
+                package_cache.update(items=await asyncio.to_thread(list_packages, cfg.images), error="")
+            except Exception as exc:
+                package_cache["error"] = "Błąd odczytu paczek: " + str(getattr(exc, "detail", exc))
             await asyncio.sleep(5)
 
     @asynccontextmanager
@@ -696,6 +804,7 @@ def create_app(cfg=None, inventory=None, reporter=None):
         cfg.data.mkdir(parents=True, exist_ok=True)
         (cfg.data / "logs").mkdir(exist_ok=True)
         cfg.images.mkdir(parents=True, exist_ok=True)
+        (cfg.images / "usb-paczki").mkdir(exist_ok=True)
         # Exclusive flock also prevents accidental multiple uvicorn workers.
         import fcntl
         lockfile = (cfg.data / "web.lock").open("w")
@@ -798,6 +907,7 @@ def create_app(cfg=None, inventory=None, reporter=None):
     @app.get("/api/state")
     async def state():
         disks = []
+        usb_disks = []
         busy = manager.busy()
         for disk in inv.disks:
             item = dict(disk)
@@ -806,9 +916,18 @@ def create_app(cfg=None, inventory=None, reporter=None):
                       "Ochrona systemu nieustalona" if not inv.protection_ok else "")
             item.update(selectable=not bool(reason), blocked_reason=reason)
             disks.append(item)
+            if is_usb(disk) and not disk["protected"]:
+                usb = dict(disk)
+                try:
+                    manager.validate_usb_disk(disk)
+                    usb.update(selectable=bool(disk["identifiable"]), blocked_reason="" if disk["identifiable"] else "Brak jednoznacznego SERIAL/WWN")
+                except HTTPException as exc:
+                    usb.update(selectable=False, blocked_reason=str(exc.detail))
+                usb_disks.append(usb)
         ordered = sorted(manager.jobs.values(), key=lambda j: j["created"], reverse=True)
         jobs = [j for j in ordered if j["status"] in ACTIVE] + [j for j in ordered if j["status"] not in ACTIVE][:50]
-        return dict(disks=disks, jobs=jobs, images=image_cache["items"], inventory_error=inv.error,
+        return dict(disks=disks, usb_disks=usb_disks, packages=package_cache["items"], packages_error=package_cache["error"],
+                    jobs=jobs, images=image_cache["items"], inventory_error=inv.error,
                     images_error=image_cache["error"], inventory_updated=inv.last_refresh,
                     max_parallel=cfg.parallel, now=time.time())
 
@@ -820,6 +939,19 @@ def create_app(cfg=None, inventory=None, reporter=None):
     async def restore(body: Restore):
         require_confirm(body)
         return await manager.submit("restore", body.image, body.disks)
+
+    @app.get("/api/usb/packages")
+    async def usb_packages():
+        return await asyncio.to_thread(list_packages, cfg.images)
+
+    @app.post("/api/usb/preview")
+    async def usb_preview(body: USBPlan):
+        return await manager.usb_plan(body)
+
+    @app.post("/api/usb/prepare", status_code=201)
+    async def usb_prepare(body: USBPrepare):
+        require_confirm(body)
+        return await manager.usb_plan(body, reserve=True)
 
     def get_job(job_id):
         if job_id not in manager.jobs:

@@ -366,7 +366,7 @@ def test_frontend_tables_branding_and_csp(client):
     response = client.get("/")
     markup = Markup()
     markup.feed(response.text)
-    assert {attrs["id"] for tag, attrs in markup.elements if tag == "tbody"} == {"disks", "jobs", "images"}
+    assert {attrs["id"] for tag, attrs in markup.elements if tag == "tbody"} == {"disks", "usb-disks", "jobs", "images"}
     logos = [attrs for tag, attrs in markup.elements if tag == "img"]
     assert len(logos) == 2  # Login and dashboard.
     assert all(logo["src"] == "/static/img/logo.png" and logo["alt"] for logo in logos)
