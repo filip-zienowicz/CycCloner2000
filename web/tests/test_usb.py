@@ -323,3 +323,11 @@ def test_check_after_hashing_prevents_wiping_replaced_disk(cfg, inv):
     with pytest.raises(RuntimeError, match='disk changed'):
         usb.prepare(dict(disk=inv.disks[1], filesystem='fat32', label='', package='egzamin'),
                     cfg.images, cfg.data / 'mount', refresh_disk=changed)
+
+
+def test_partitions_of_tree_and_flat_lsblk():
+    from web.usb import partitions_of
+    tree = {"blockdevices": [{"path": "/dev/sda", "type": "disk", "children": [{"path": "/dev/sda1", "type": "part"}]}]}
+    flat = {"blockdevices": [{"path": "/dev/sda", "type": "disk"}, {"path": "/dev/sda1", "type": "part"}]}
+    assert [p["path"] for p in partitions_of(tree)] == ["/dev/sda1"]
+    assert [p["path"] for p in partitions_of(flat)] == ["/dev/sda1"]

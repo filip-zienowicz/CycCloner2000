@@ -120,6 +120,18 @@ def validate_capacity(meta, disk, filesystem):
         raise HTTPException(422, f"{disk['name']}: paczka za duża (potrzebny zapas na system plików)")
 
 
+def partitions_of(table):
+    """lsblk -J returns a tree on the host but may return a flat list in a container."""
+    found = []
+    def walk(nodes):
+        for node in nodes or []:
+            if node.get("type") == "part":
+                found.append(node)
+            walk(node.get("children"))
+    walk(table.get("blockdevices"))
+    return found
+
+
 def run_command(args, input=None):
     print("[INFO] " + " ".join(args), flush=True)
     subprocess.run(args, input=input, text=True, check=True)
@@ -161,7 +173,7 @@ def prepare(job, images, mountpoint, run=run_command, refresh_disk=None):
     run(["udevadm", "settle", "--timeout=10"])
     # Check topology rather than guessing sdb1 vs mmcblk0p1.
     table = json.loads(subprocess.check_output(["lsblk", "-J", "-b", "-o", "PATH,TYPE,SIZE", device], text=True))
-    parts = table["blockdevices"][0].get("children", [])
+    parts = partitions_of(table)
     if len(parts) != 1 or parts[0]["type"] != "part":
         raise RuntimeError("Nie wykryto dokładnie jednej nowej partycji")
     partition = parts[0]["path"]
