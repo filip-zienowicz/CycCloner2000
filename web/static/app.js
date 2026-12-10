@@ -292,7 +292,7 @@ function render() {
   reconcile('jobs', state.jobs, j => j.id, createJob, updateJob, 8, 'Brak zadań.');
   text($('queue-info'), `${state.jobs.filter(j => j.status === 'running').length} w trakcie · ${state.jobs.filter(j => j.status === 'queued').length} w kolejce · limit równoległych: ${state.max_parallel}`);
   reconcile('images', state.images, i => i.name, createImage, updateImage, 8, 'Brak obrazów. Utwórz kopię dysku wzorcowego.');
-  text($('station'), state.hostname ? `Stacja: ${state.hostname}` : ''); $('station').hidden = !state.hostname;
+  text($('station'), state.hostname || ''); $('station').hidden = !state.hostname; if (state.hostname) document.title = `${state.hostname} — CycCloner2000`;
   for (const [element, left, top] of scrolls) {element.scrollLeft = left; element.scrollTop = top;}
   if (window.scrollX !== position.x || window.scrollY !== position.y) window.scrollTo(position.x, position.y);
 }

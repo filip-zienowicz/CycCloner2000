@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import shutil
 import signal
 import subprocess
@@ -771,6 +772,10 @@ class USBPrepare(USBPlan):
     confirmation: str
 
 
+def station_name():
+    return (os.getenv("CYC_STATION") or "").strip() or socket.gethostname()
+
+
 def require_confirm(body):
     if body.confirmation != "TAK":
         raise HTTPException(422, "Wpisz TAK, aby potwierdzić")
@@ -929,7 +934,7 @@ def create_app(cfg=None, inventory=None, reporter=None):
         return dict(disks=disks, usb_disks=usb_disks, packages=package_cache["items"], packages_error=package_cache["error"],
                     jobs=jobs, images=image_cache["items"], inventory_error=inv.error,
                     images_error=image_cache["error"], inventory_updated=inv.last_refresh,
-                    max_parallel=cfg.parallel, now=time.time())
+                    max_parallel=cfg.parallel, hostname=station_name(), now=time.time())
 
     @app.post("/api/clone", status_code=201)
     async def clone(body: Clone):
