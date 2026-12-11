@@ -14,6 +14,7 @@ const duration = j => {
 const node = (tag, text, cls) => {const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e;};
 const text = (element, value) => {if (element.textContent !== String(value)) element.textContent = value;};
 const badge = (element, label, tone) => {text(element, label); element.className = `badge ${tone}`;};
+function usbError(message) {text($('usb-error'), message || ''); $('usb-error').hidden = !message;}
 function notice(message) {text($('notice'), message); $('notice').hidden = !message;}
 async function api(url, method = 'GET', body) {
   const response = await fetch(url, {method, credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CYC-Request': '1'}, body: body === undefined ? undefined : JSON.stringify(body)});
@@ -195,6 +196,15 @@ function imageDetails() {
   const image = state.images.find(i => i.name === $('image').value);
   text($('image-details'), image ? `${image.os} / ${image.boot} · wymagany dysk ≥ ${size(image.required_bytes)}. Zaznacz cele poniżej.` : 'Zaznacz dyski docelowe na liście poniżej.');
 }
+function labelProblem(body) {
+  const label = body.label.replaceAll('{n}', String(body.start)).trim();
+  if (!label) return '';
+  if (body.filesystem === 'fat32' && (label.length > 11 || /[^\x20-\x7e]|["*+,./:;<=>?\[\\\]|]/.test(label)))
+    return `Etykieta „${label}” nie zmieści się na FAT32 (maks. 11 znaków ASCII, bez / . , : itp.). Wybierz NTFS albo skróć etykietę.`;
+  if (body.filesystem === 'exfat' && label.length > 15) return `Etykieta „${label}” za długa dla exFAT (maks. 15 znaków). Wybierz NTFS.`;
+  if (body.filesystem === 'ntfs' && label.length > 32) return `Etykieta „${label}” za długa dla NTFS (maks. 32 znaki).`;
+  return '';
+}
 function usbBody() {
   return {package: $('usb-package').value || null, filesystem: $('usb-filesystem').value,
     label: $('usb-label').value, start: Number($('usb-start').value), disks: [...usbSelected]};
@@ -203,6 +213,7 @@ function updateUsbSelection() {
   text($('usb-prepare'), `Przygotuj (${usbSelected.size})`);
   $('usb-prepare').disabled = !usbSelected.size || !dataCurrent || usbSubmitting;
   const body = usbBody();
+  usbError(labelProblem(body));
   text($('usb-preview'), [...usbSelected].map((id, i) => {
     const disk = (state.usb_disks || []).find(d => d.identity === id);
     let label = body.label.replaceAll('{n}', String(body.start + i)).trim();
@@ -332,7 +343,7 @@ for (const id of ['usb-filesystem', 'usb-label', 'usb-start']) $(id).oninput = u
 $('usb-package').oninput = () => {
   // Ustawienia zapisane przy paczce (etykieta, system plików) wpisują się same.
   const pack = (state.packages || []).find(p => p.name === $('usb-package').value);
-  const d = (pack && pack.defaults) || {};
+  const d = pack ? (pack.defaults || {}) : {filesystem: 'fat32', label: 'EGZAMIN-{n}'};
   if (d.filesystem) $('usb-filesystem').value = d.filesystem;
   if (d.label !== undefined) $('usb-label').value = d.label;
   updateUsbSelection();
@@ -347,7 +358,7 @@ $('usb-form').onsubmit = event => {event.preventDefault(); handle(async () => {
     if (await confirmAction('Przygotować pendrive’y?', `Paczka: ${body.package || '(pusta — tylko sformatuj)'}, ${body.filesystem}. Wszystkie dane na poniższych dyskach zostaną zniszczone.`, lines)) {
       await api('/api/usb/prepare', 'POST', {...body, confirmation: 'TAK'}); usbSelected.clear();
     }
-  } finally {usbSubmitting = false; renderUsb();}
+  } catch (error) {usbError(error.message); throw error;} finally {usbSubmitting = false; renderUsb();}
 });};
 $('clear-jobs').onclick = () => handle(async () => {if (await confirmAction('Wyczyścić zakończone zadania?', 'Historia i logi zakończonych zadań zostaną usunięte.')) await api('/api/jobs/clear', 'POST', {});});
 async function poll() {
