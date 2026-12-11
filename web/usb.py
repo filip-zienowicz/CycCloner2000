@@ -68,6 +68,21 @@ def package_metadata(images, name):
                 largest_file=max(data["files"].values(), default=0))
 
 
+def package_defaults(root, name):
+    """Optional sidecar <paczka>.json next to the package dir: {"label": ..., "filesystem": ...}."""
+    path = root / (name + ".json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() and not path.is_symlink() else {}
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    if isinstance(data.get("label"), str) and len(data["label"]) <= 64:
+        out["label"] = data["label"]
+    if data.get("filesystem") in FILESYSTEMS:
+        out["filesystem"] = data["filesystem"]
+    return out
+
+
 def list_packages(images):
     root = images / "usb-paczki"
     if not root.exists():
@@ -78,7 +93,8 @@ def list_packages(images):
     for path in sorted(root.iterdir()):
         if path.is_dir() and not path.is_symlink():
             try:
-                result.append(dict(package_metadata(images, path.name), error=""))
+                result.append(dict(package_metadata(images, path.name), error="",
+                                   defaults=package_defaults(root, path.name)))
             except (HTTPException, OSError) as exc:
                 result.append(dict(name=path.name, size=0, files=0, largest_file=0,
                                    error=str(getattr(exc, "detail", exc))))

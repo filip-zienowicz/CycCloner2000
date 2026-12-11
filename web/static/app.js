@@ -207,7 +207,7 @@ function updateUsbSelection() {
     const disk = (state.usb_disks || []).find(d => d.identity === id);
     let label = body.label.replaceAll('{n}', String(body.start + i)).trim();
     if (body.filesystem === 'fat32') label = label.toUpperCase();
-    return `${i + 1}. ${disk?.name} · SERIAL: ${disk?.serial || 'BRAK'} → ${label || '(bez etykiety)'}`;
+    return `${i + 1}. ${disk?.name} · SERIAL: ${disk?.serial || 'BRAK'} → ${label || '⚠ BEZ ETYKIETY (pole Etykieta jest puste)'}`;
   }).join('\n'));
   const pack = (state.packages || []).find(p => p.name === body.package);
   text($('usb-package-details'), pack ? `${pack.name} · ${pack.size.toLocaleString('pl-PL')} B · pliki: ${pack.files} · największy plik: ${pack.largest_file.toLocaleString('pl-PL')} B${pack.error ? ` · BŁĄD: ${pack.error}` : ''}` : '(pusta — tylko sformatuj)');
@@ -328,7 +328,15 @@ $('rescan').onclick = () => handle(async () => {
   try {await api('/api/disks/rescan', 'POST', {});} finally {button.disabled = false; button.textContent = '⟳ Odśwież listę dysków';}
 });
 $('image').onchange = imageDetails;
-for (const id of ['usb-package', 'usb-filesystem', 'usb-label', 'usb-start']) $(id).oninput = updateUsbSelection;
+for (const id of ['usb-filesystem', 'usb-label', 'usb-start']) $(id).oninput = updateUsbSelection;
+$('usb-package').oninput = () => {
+  // Ustawienia zapisane przy paczce (etykieta, system plików) wpisują się same.
+  const pack = (state.packages || []).find(p => p.name === $('usb-package').value);
+  const d = (pack && pack.defaults) || {};
+  if (d.filesystem) $('usb-filesystem').value = d.filesystem;
+  if (d.label !== undefined) $('usb-label').value = d.label;
+  updateUsbSelection();
+};
 $('usb-form').onsubmit = event => {event.preventDefault(); handle(async () => {
   if (!dataCurrent || usbSubmitting || !usbSelected.size) return;
   usbSubmitting = true; renderUsb();

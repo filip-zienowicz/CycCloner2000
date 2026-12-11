@@ -331,3 +331,13 @@ def test_partitions_of_tree_and_flat_lsblk():
     flat = {"blockdevices": [{"path": "/dev/sda", "type": "disk"}, {"path": "/dev/sda1", "type": "part"}]}
     assert [p["path"] for p in partitions_of(tree)] == ["/dev/sda1"]
     assert [p["path"] for p in partitions_of(flat)] == ["/dev/sda1"]
+
+
+def test_package_defaults_sidecar(tmp_path):
+    from web.usb import list_packages
+    root = tmp_path / "usb-paczki"; (root / "P1").mkdir(parents=True); (root / "P1" / "a.txt").write_text("x")
+    (root / "P1.json").write_text('{"label": "PROGRAMY DOKUMENTACJA", "filesystem": "ntfs"}', encoding="utf-8")
+    (root / "P2").mkdir(); (root / "P2.json").write_text("zly json")
+    got = {p["name"]: p.get("defaults") for p in list_packages(tmp_path)}
+    assert got["P1"] == {"label": "PROGRAMY DOKUMENTACJA", "filesystem": "ntfs"}
+    assert got["P2"] == {}
